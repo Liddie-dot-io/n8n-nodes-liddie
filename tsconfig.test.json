@@ -1,0 +1,11 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"noEmit": true,
+		"incremental": false,
+		"declaration": false,
+		"sourceMap": false,
+		"lib": ["es2022"]
+	},
+	"include": ["credentials/**/*", "nodes/**/*", "test/**/*"]
+}
