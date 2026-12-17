@@ -4,6 +4,14 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses
 [semantic versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-17
+
+### Changed
+
+- Liddie Trigger: the canvas subtitle shows the readable event name (for example
+  "Payment Finished +2 more") instead of the raw event key.
+- README: Liddie logo in the header.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

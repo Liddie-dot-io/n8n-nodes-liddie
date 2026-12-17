@@ -27,6 +27,14 @@ const eventOptions = [
 	})),
 ];
 
+// Canvas subtitle: the readable event names, not the raw event keys. n8n evaluates
+// the expression in the editor, so the label table is embedded in it.
+const eventLabels = JSON.stringify({ '*': 'All Events', ...WEBHOOK_EVENT_LABELS });
+const eventSubtitle =
+	'={{ ($parameter["events"] ?? []).length === 0 ? "" : (' +
+	eventLabels +
+	'[$parameter["events"][0]] ?? $parameter["events"][0]) + ($parameter["events"].length > 1 ? " +" + ($parameter["events"].length - 1) + " more" : "") }}';
+
 const reject = (ctx: IWebhookFunctions): IWebhookResponseData => {
 	const res = ctx.getResponseObject();
 	res.status(401).json({
@@ -43,7 +51,7 @@ export class LiddieTrigger implements INodeType {
 		icon: { light: 'file:../../icons/liddie.svg', dark: 'file:../../icons/liddie.dark.svg' },
 		group: ['trigger'],
 		version: 1,
-		subtitle: '={{$parameter["events"].join(", ")}}',
+		subtitle: eventSubtitle,
 		description: 'Starts the workflow when Liddie sends a signed payment webhook',
 		defaults: {
 			name: 'Liddie Trigger',

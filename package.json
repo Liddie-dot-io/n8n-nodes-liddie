@@ -1,6 +1,6 @@
 {
 	"name": "@liddie/n8n-nodes-liddie",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "n8n nodes for Liddie, the crypto payment gateway: create and read payments, refunds, balances and currencies, and receive signature-verified payment webhooks.",
 	"license": "MIT",
 	"homepage": "https://docs.liddie.io",

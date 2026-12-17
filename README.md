@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Liddie-dot-io/n8n-nodes-liddie/main/assets/logo.png" alt="Liddie" width="96" height="96">
+</p>
+
 # @liddie/n8n-nodes-liddie
 
 n8n community nodes for [Liddie](https://liddie.io), the crypto payment gateway. Accept Bitcoin, Ethereum, USDT, USDC and 20+ cryptocurrencies from your n8n workflows, and start workflows from signed payment webhooks.
