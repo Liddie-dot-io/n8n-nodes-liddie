@@ -1,0 +1,173 @@
+import type {
+	IDataObject,
+	IHookFunctions,
+	INodeType,
+	INodeTypeDescription,
+	IWebhookFunctions,
+	IWebhookResponseData,
+} from 'n8n-workflow';
+import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+
+import { resolveEnvironment, type LiddieEnvironment } from '../Liddie/shared/environment';
+import { CREDENTIAL_NAME } from '../Liddie/shared/transport';
+import { WEBHOOK_EVENTS, verifyWebhook } from '../Liddie/shared/webhook';
+
+const eventOptions = [
+	{ name: 'All Events', value: '*', description: 'Every payment event' },
+	...WEBHOOK_EVENTS.map((event) => ({
+		name: event,
+		value: event,
+	})),
+];
+
+const reject = (ctx: IWebhookFunctions): IWebhookResponseData => {
+	const res = ctx.getResponseObject();
+	res.status(401).json({ ok: false, error: { code: 'INVALID_SIGNATURE', message: 'Invalid webhook signature' } });
+	return { noWebhookResponse: true };
+};
+
+export class LiddieTrigger implements INodeType {
+	description: INodeTypeDescription = {
+		displayName: 'Liddie Trigger',
+		name: 'liddieTrigger',
+		icon: { light: 'file:../../icons/liddie.svg', dark: 'file:../../icons/liddie.dark.svg' },
+		group: ['trigger'],
+		version: 1,
+		subtitle: '={{$parameter["events"].join(", ")}}',
+		description: 'Starts the workflow when Liddie sends a signed payment webhook',
+		defaults: {
+			name: 'Liddie Trigger',
+		},
+		inputs: [],
+		outputs: [NodeConnectionTypes.Main],
+		credentials: [
+			{
+				name: 'liddieApi',
+				required: true,
+			},
+		],
+		webhooks: [
+			{
+				name: 'default',
+				httpMethod: 'POST',
+				responseMode: '={{$parameter["responseMode"]}}',
+				path: 'webhook',
+			},
+		],
+		properties: [
+			{
+				displayName:
+					'Copy the webhook URL above into the Liddie dashboard (Webhooks), rotate the signing secret there and paste it into the Webhook Signing Secret field of the Liddie credential. Liddie API keys cannot change the webhook URL, so this step is manual.',
+				name: 'setupNotice',
+				type: 'notice',
+				default: '',
+			},
+			{
+				displayName: 'Events',
+				name: 'events',
+				type: 'multiOptions',
+				required: true,
+				options: eventOptions,
+				default: ['*'],
+				description: 'Events that start the workflow. Other verified events are acknowledged and ignored.',
+			},
+			{
+				displayName: 'Respond',
+				name: 'responseMode',
+				type: 'options',
+				required: true,
+				options: [
+					{
+						name: 'Immediately',
+						value: 'onReceived',
+						description: 'Acknowledge the delivery as soon as the signature is verified',
+					},
+					{
+						name: 'When Last Node Finishes',
+						value: 'lastNode',
+						description:
+							'Acknowledge only when the workflow succeeds, so Liddie retries the delivery if the workflow fails',
+					},
+				],
+				default: 'onReceived',
+			},
+		],
+	};
+
+	webhookMethods = {
+		default: {
+			// Liddie has no API to register a webhook URL: it is set in the dashboard. The
+			// lifecycle therefore only checks, on activation, that signed deliveries can be
+			// verified, so a missing secret fails loudly instead of rejecting every delivery.
+			async checkExists(this: IHookFunctions): Promise<boolean> {
+				return false;
+			},
+			async create(this: IHookFunctions): Promise<boolean> {
+				const credentials = await this.getCredentials(CREDENTIAL_NAME);
+				try {
+					resolveEnvironment(credentials);
+				} catch (error) {
+					throw new NodeOperationError(this.getNode(), (error as Error).message);
+				}
+				if (typeof credentials.webhookSecret !== 'string' || credentials.webhookSecret.trim() === '') {
+					throw new NodeOperationError(this.getNode(), 'The Liddie credential has no webhook signing secret', {
+						description:
+							'Rotate the webhook secret in the Liddie dashboard (Webhooks) and paste it into the Webhook Signing Secret field of the credential. Without it every delivery is rejected.',
+					});
+				}
+				return true;
+			},
+			async delete(this: IHookFunctions): Promise<boolean> {
+				// Nothing to remove remotely: the URL stays in the Liddie dashboard until you change it.
+				return true;
+			},
+		},
+	};
+
+	async webhook(this: IWebhookFunctions): Promise<IWebhookResponseData> {
+		const req = this.getRequestObject();
+		if (!Buffer.isBuffer(req.rawBody) && typeof req.readRawBody === 'function') {
+			await req.readRawBody();
+		}
+
+		const credentials = await this.getCredentials(CREDENTIAL_NAME);
+		const secret = typeof credentials.webhookSecret === 'string' ? credentials.webhookSecret.trim() : '';
+		const verified = verifyWebhook({
+			rawBody: req.rawBody,
+			headers: req.headers,
+			secret,
+			nowSeconds: Math.floor(Date.now() / 1000),
+		});
+		if (!verified.ok) {
+			this.logger.warn(`Liddie webhook rejected: ${verified.reason}`);
+			return reject(this);
+		}
+
+		let env: LiddieEnvironment | undefined;
+		try {
+			env = resolveEnvironment(credentials);
+		} catch (error) {
+			this.logger.warn(`Liddie credential check failed: ${(error as Error).message}`);
+		}
+		// A sandbox delivery (livemode false) is test data: never start a production workflow on it.
+		if (env?.name === 'production' && verified.payload.livemode === false) {
+			this.logger.warn('Liddie webhook ignored: sandbox delivery received with a production credential');
+			return { webhookResponse: { ok: true, ignored: 'sandbox delivery' } };
+		}
+
+		const events = this.getNodeParameter('events', []) as string[];
+		if (!events.includes('*') && !events.includes(verified.event)) {
+			return { webhookResponse: { ok: true, ignored: verified.event } };
+		}
+
+		const output: IDataObject = {
+			event: verified.event,
+			paymentId: verified.paymentId,
+			dedupeKey: verified.dedupeKey,
+			deliveryId: verified.deliveryId,
+			livemode: verified.payload.livemode !== false,
+			payload: verified.payload as IDataObject,
+		};
+		return { workflowData: [this.helpers.returnJsonArray([output])] };
+	}
+}
