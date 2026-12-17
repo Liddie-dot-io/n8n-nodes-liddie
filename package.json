@@ -1,0 +1,72 @@
+{
+	"name": "@liddie/n8n-nodes-liddie",
+	"version": "0.1.0",
+	"description": "n8n nodes for Liddie, the crypto payment gateway: create and read payments, refunds, balances and currencies, and receive signature-verified payment webhooks.",
+	"license": "MIT",
+	"homepage": "https://docs.liddie.io",
+	"keywords": [
+		"n8n-community-node-package",
+		"n8n",
+		"liddie",
+		"crypto-payments",
+		"cryptocurrency",
+		"payment-gateway",
+		"bitcoin",
+		"usdt",
+		"usdc",
+		"webhooks"
+	],
+	"author": {
+		"name": "Liddie",
+		"email": "office@liddie.io"
+	},
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/Liddie-dot-io/n8n-nodes-liddie.git"
+	},
+	"bugs": {
+		"url": "https://github.com/Liddie-dot-io/n8n-nodes-liddie/issues"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"scripts": {
+		"build": "n8n-node build",
+		"build:watch": "tsc --watch",
+		"dev": "n8n-node dev",
+		"lint": "n8n-node lint",
+		"lint:fix": "n8n-node lint --fix",
+		"test": "vitest run",
+		"typecheck": "tsc --noEmit -p tsconfig.test.json",
+		"check": "npm run lint && npm run typecheck && npm test && npm run build",
+		"smoke:sandbox": "npm run build && node scripts/sandbox-smoke.mjs",
+		"release": "n8n-node release",
+		"prepublishOnly": "n8n-node prerelease"
+	},
+	"files": [
+		"dist"
+	],
+	"n8n": {
+		"n8nNodesApiVersion": 1,
+		"strict": true,
+		"credentials": [
+			"dist/credentials/LiddieApi.credentials.js"
+		],
+		"nodes": [
+			"dist/nodes/Liddie/Liddie.node.js",
+			"dist/nodes/LiddieTrigger/LiddieTrigger.node.js"
+		]
+	},
+	"devDependencies": {
+		"@n8n/node-cli": "^1.6.4",
+		"eslint": "9.32.0",
+		"n8n-workflow": "^3.6.2",
+		"prettier": "3.6.2",
+		"release-it": "^21.1.0",
+		"typescript": "5.9.2",
+		"vitest": "^5.1.2"
+	},
+	"peerDependencies": {
+		"n8n-workflow": "*"
+	}
+}
