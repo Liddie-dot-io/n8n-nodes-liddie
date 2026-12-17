@@ -1,5 +1,7 @@
 import type { INodeProperties } from 'n8n-workflow';
 
+import { MAX_LISTABLE_PAYMENTS } from '../shared/requests';
+
 /** Return All and Limit for the Get Many operation of a resource. */
 export const limitFields = (resource: string): INodeProperties[] => [
 	{
@@ -14,7 +16,7 @@ export const limitFields = (resource: string): INodeProperties[] => [
 		displayName: 'Limit',
 		name: 'limit',
 		type: 'number',
-		typeOptions: { minValue: 1, maxValue: 10000 },
+		typeOptions: { minValue: 1, maxValue: MAX_LISTABLE_PAYMENTS },
 		default: 50,
 		displayOptions: { show: { resource: [resource], operation: ['getAll'], returnAll: [false] } },
 		description: 'Max number of results to return',
@@ -40,6 +42,8 @@ export const allowAsAiToolField = (resource: string, operation: string): INodePr
 	name: 'allowAsAiTool',
 	type: 'boolean',
 	default: false,
+	// Only a person may turn this on: never an expression, and so never $fromAI().
+	noDataExpression: true,
 	displayOptions: { show: { resource: [resource], operation: [operation], '@tool': [true] } },
 	description:
 		'Whether an AI agent may run this operation. It cannot be undone, and an agent can be steered by the text it reads. Off by default.',

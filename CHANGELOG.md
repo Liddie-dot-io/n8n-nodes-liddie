@@ -16,9 +16,14 @@ All notable changes to this package are documented here. The format follows
   - Payment: Create (with hosted checkout link and idempotency key), Get, Get Many
     (paged, with filters), Cancel, Simulate (Sandbox). Create and Get have a Simplify
     option.
-  - Idempotency keys: a per-execution default, numbers from expressions accepted, a
-    reused key that returns a different payment or refund is reported as an error, and
-    an unknown outcome (timeout, network error, 5xx) names the key to retry with.
+  - Idempotency keys: a per-execution default, numbers from expressions accepted, and
+    an unknown outcome (timeout, network error, 5xx) names the key to retry with. A
+    reused key is an error only when the answer is another order (fiat amount or
+    currency, order, customer or extra ID) or another refund (payment or destination); a
+    refund amount rounded down to the coin's precision or a payment moved to another
+    coin succeeds with a `warning` field.
+  - Payment > Get Many refuses impossible filter dates and reads a repeated local hour
+    as its first occurrence in every time zone.
   - Refund Create and Payment Cancel are refused when the node runs as an AI agent tool,
     unless "Allow Use by AI Agents" is turned on.
   - Refund: Create, Get, Get Many, Get Refundable Amount.

@@ -434,6 +434,43 @@ try {
 		typeof refundable.refundable === 'string',
 		`refundable ${refundable.refundable} ${refundable.currency}`,
 	);
+
+	// 10. A refund with one more decimal than LTC has (8): Liddie rounds it down and refunds
+	// 0.0001; the node must report success with a warning, never a false replay error.
+	const requested = '0.000100001';
+	if (Number(refundable.refundable) < 0.0001 || typeof created.depositAddress !== 'string') {
+		console.log(`SKIP  Refund precision case (refundable ${refundable.refundable})`);
+	} else {
+		let refund;
+		let refusal;
+		try {
+			[refund] = await runNode({
+				resource: 'refund',
+				operation: 'create',
+				paymentId,
+				amount: requested,
+				destinationAddress: created.depositAddress,
+				additionalFields: { idempotencyKey: `${orderId}-refund-1` },
+			});
+		} catch (error) {
+			refusal = error;
+		}
+		if (refusal !== undefined && refusal.constructor?.name === 'NodeApiError') {
+			console.log(
+				`SKIP  Refund precision case: the sandbox refused the refund (${scrub(refusal.message)})`,
+			);
+		} else if (refusal !== undefined) {
+			check('Refund > Create rounds down with a warning', false, refusal.message);
+		} else {
+			check(
+				'Refund > Create succeeds with a warning when Liddie rounds the amount down',
+				refund.amount === '0.0001' &&
+					refund.requestedAmount === requested &&
+					/rounded down to the coin's precision/.test(refund.warning ?? ''),
+				`amount ${refund.amount}, requested ${refund.requestedAmount}, status ${refund.status}`,
+			);
+		}
+	}
 } catch (error) {
 	failures += 1;
 	console.log(`FAIL  unexpected error: ${scrub(error?.message ?? error)}`);

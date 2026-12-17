@@ -41,8 +41,6 @@ export const PAYMENT_STATUS_LABELS = {
 	CANCELLED: 'Cancelled',
 } as const;
 
-export type PaymentStatus = keyof typeof PAYMENT_STATUS_LABELS;
-
 export const PAYMENT_STATUSES: readonly string[] = Object.keys(PAYMENT_STATUS_LABELS);
 
 export const SIMULATION_SCENARIOS = [
@@ -137,7 +135,7 @@ export const parseCryptoAmount = (amount: unknown): string => {
 		// A JSON number may already have lost digits (0.1 + 0.2, or 18-decimal tokens), and a
 		// refund must send exactly the amount meant: only a decimal string is accepted.
 		throw new LiddieInputError(
-			'Amount must be a decimal string, not a number. Use the exact string field of the payment (for example amountPaidExact or netAmountExact from Payment > Get) or a quoted value such as "0.015".',
+			'Amount must be a decimal string, not a number. Map refundable from Refund > Get Refundable Amount (or netAmountExact from Payment > Get) or use a quoted value such as "0.015".',
 		);
 	}
 	const decimal = typeof amount === 'string' ? amount.trim() : amount;

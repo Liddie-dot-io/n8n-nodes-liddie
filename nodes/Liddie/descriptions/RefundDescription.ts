@@ -69,7 +69,7 @@ export const refundFields: INodeProperties[] = [
 		placeholder: 'e.g. 0.015',
 		displayOptions: show(['create']),
 		description:
-			'Amount in the payment currency (crypto), as a decimal string. At most the refundable amount; the network fee is deducted from it. A number from an expression is refused: use an exact string field such as amountPaidExact.',
+			'Amount in the payment currency (crypto), as a decimal string with no more decimals than the coin has. At most the refundable amount (refundable from Refund > Get Refundable Amount); the network fee is deducted from it. A number from an expression is refused: map the refundable string.',
 	},
 	{
 		displayName: 'Destination Address',

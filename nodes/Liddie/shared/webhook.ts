@@ -22,8 +22,6 @@ export const WEBHOOK_EVENT_LABELS = {
 	'payment.repeat_deposit_processed': 'Payment Repeat Deposit Processed',
 } as const;
 
-export const WEBHOOK_EVENTS: readonly string[] = Object.keys(WEBHOOK_EVENT_LABELS);
-
 const SIGNATURE_RE = /^[0-9a-f]{64}$/i;
 const TIMESTAMP_RE = /^\d{1,12}$/;
 

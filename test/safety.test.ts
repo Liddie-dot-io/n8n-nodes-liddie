@@ -213,14 +213,39 @@ describe('unknown outcome of a state-changing request', () => {
 });
 
 describe('reused idempotency key', () => {
-	it('should refuse a create answer for another coin', async () => {
-		const { error } = await runError(createParams(), [
+	it('should succeed with a warning when the coin changed (cross-chain processing)', async () => {
+		const { output } = await run(createParams(), [
 			{ statusCode: 201, body: { ...created, currency: 'BTC' } },
 		]);
-		expect(error.message).toMatch(
-			/already belongs to another payment \(6a0000000000000000000001\)/,
+		expect(output[0].json).toMatchObject({ id: PAYMENT_ID, currency: 'BTC' });
+		expect(output[0].json.warning).toMatch(/coin "BTC", not the requested "LTC"/);
+		const plain = await run(createParams(), [{ statusCode: 201, body: created }]);
+		expect(plain.output[0].json.warning).toBeUndefined();
+	});
+
+	it('should succeed with a warning when an explicit key reads back a cross-chain payment', async () => {
+		const { output } = await run(
+			createParams({ idempotencyKey: 'SO-1042', merchantOrderId: 'SO-1042', fiatCurrency: 'USD' }),
+			[
+				{ statusCode: 201, body: { ...created, currency: 'BTC' } },
+				{ statusCode: 200, body: detail({ currency: 'BTC' }) },
+			],
 		);
-		expect(error.description).toMatch(/currency is "BTC", requested "LTC"/);
+		expect(output[0].json.warning).toMatch(/processed on another chain/);
+		expect(String(output[0].json.warning).match(/coin "BTC"/g)).toHaveLength(1);
+	});
+
+	it('should refuse a no-coin replay with another fiat amount whatever its status', async () => {
+		for (const status of ['EXPIRED', 'CANCELLED']) {
+			const { error } = await runError(createParams({}, { currency: '' }), [
+				{
+					statusCode: 201,
+					body: { paymentId: PAYMENT_ID, amount: 99, invoiceUrl: '/i/s', status },
+				},
+			]);
+			expect(error.message).toMatch(/already belongs to another payment/);
+			expect(error.description).toMatch(/fiat amount is 99, requested 40/);
+		}
 	});
 
 	it('should refuse a create answer of a waiting-for-coin payment with another fiat amount', async () => {
@@ -272,16 +297,38 @@ describe('reused idempotency key', () => {
 		expect(error.description).toMatch(/payments:read/);
 	});
 
-	it('should refuse a refund answer for another amount, destination or payment', async () => {
-		const { error } = await runError(refundParams(), [
-			refundAnswer({ amount: '0.5', destination: 'ltc1qother', paymentId: OTHER_ID }),
-		]);
+	it('should refuse a refund answer for another payment and say no refund was made', async () => {
+		const { error } = await runError(refundParams(), [refundAnswer({ paymentId: OTHER_ID })]);
 		expect(error.message).toMatch(/already belongs to another refund \(r1\)/);
-		expect(error.description).toMatch(/amount is 0.5, requested 0.015/);
-		expect(error.description).toMatch(/destination is ltc1qother/);
 		expect(error.description).toMatch(/payment is 6a0000000000000000000002/);
+		expect(error.description).toMatch(
+			/no new refund was made for payment 6a0000000000000000000001/,
+		);
+	});
+
+	it('should refuse a refund answer for another destination without claiming no refund was made', async () => {
+		const { error } = await runError(refundParams(), [refundAnswer({ destination: 'ltc1qother' })]);
+		expect(error.description).toMatch(/destination is ltc1qother, requested ltc1qpayer/);
+		expect(error.description).not.toMatch(/no new refund/i);
+	});
+
+	it('should succeed with a warning when Liddie rounds the refund amount down', async () => {
+		// USDT_TRC20 has 6 decimals: Liddie refunds 1 for a request of 1.0000001.
+		const { output } = await run(refundParams({ amount: '1.0000001' }), [
+			refundAnswer({ amount: '1', currency: 'USDT_TRC20' }),
+		]);
+		expect(output[0].json).toMatchObject({ id: 'r1', amount: '1', requestedAmount: '1.0000001' });
+		expect(output[0].json.warning).toBe(
+			"Liddie refunded 1, not the requested 1.0000001 (the amount is rounded down to the coin's precision, or this Idempotency-Key was already used for an earlier refund).",
+		);
+	});
+
+	it('should succeed with a warning, never an error, for any other amount', async () => {
+		const { output } = await run(refundParams(), [refundAnswer({ amount: '0.5' })]);
+		expect(output[0].json.warning).toMatch(/refunded 0.5, not the requested 0.015/);
 		const same = await run(refundParams(), [refundAnswer({ amount: '0.0150' })]);
-		expect(same.output[0].json.id).toBe('r1');
+		expect(same.output[0].json).toMatchObject({ id: 'r1', requestedAmount: '0.015' });
+		expect(same.output[0].json.warning).toBeUndefined();
 	});
 });
 
@@ -323,6 +370,21 @@ describe('redaction', () => {
 });
 
 describe('AI agent tool', () => {
+	it('should not let an expression or $fromAI set the opt-in', () => {
+		const fields = node.description.properties.filter((p) => p.name === 'allowAsAiTool');
+		expect(fields.length).toBeGreaterThan(0);
+		for (const field of fields) expect(field.noDataExpression).toBe(true);
+	});
+
+	it('should refuse an impossible filter date before any request', async () => {
+		const { error, requests } = await runError(
+			{ resource: 'payment', operation: 'getAll', limit: 5, filters: { from: '2026-02-30' } },
+			[],
+		);
+		expect(error.message).toMatch(/Created After is not a real date and time: 2026-02-30/);
+		expect(requests).toHaveLength(0);
+	});
+
 	it('should refuse a refund and a cancel when run as a tool without the opt-in', async () => {
 		const refund = await runError(refundParams(), [], { node: TOOL_NODE });
 		expect(refund.error.message).toBe('Refund creation is turned off for AI agents');
@@ -426,7 +488,7 @@ describe('numbers from expressions in text fields', () => {
 	it('should refuse a numeric refund amount and point to the exact string field', async () => {
 		const { error, requests } = await runError(refundParams({ amount: 0.015 }), []);
 		expect(error.message).toMatch(/decimal string, not a number/);
-		expect(error.message).toMatch(/amountPaidExact/);
+		expect(error.message).toMatch(/Refund > Get Refundable Amount/);
 		expect(requests).toHaveLength(0);
 	});
 });

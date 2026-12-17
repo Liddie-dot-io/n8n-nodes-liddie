@@ -36,9 +36,6 @@ import {
 } from './transport';
 import { errorMessage, hasOwn, isAiToolNodeType, isPlainObject } from './util';
 
-/** Largest "Limit" any list accepts: the payments API cannot page past this many rows. */
-export const MAX_LIMIT = MAX_LISTABLE_PAYMENTS;
-
 /**
  * A 2xx answer whose shape is not what the API documents is an error, never silent data.
  * For a request that changes state it is also an unknown outcome: the server may have
@@ -127,7 +124,7 @@ const collection = (ctx: IExecuteFunctions, name: string, itemIndex: number): ID
 /** The "Limit" of a Get Many, or Infinity with Return All. */
 const readLimit = (ctx: IExecuteFunctions, itemIndex: number): number => {
 	if (ctx.getNodeParameter('returnAll', itemIndex, false) === true) return Infinity;
-	return assertLimit(ctx.getNodeParameter('limit', itemIndex, 50), MAX_LIMIT);
+	return assertLimit(ctx.getNodeParameter('limit', itemIndex, 50), MAX_LISTABLE_PAYMENTS);
 };
 
 const takeLimit = <T>(ctx: IExecuteFunctions, items: T[], itemIndex: number): T[] => {
@@ -193,46 +190,61 @@ const sameText = (a: unknown, b: unknown): boolean =>
 	(typeof a === 'string' ? a : '') === (typeof b === 'string' ? b : '');
 
 /**
+ * What a replayed answer says about the request. `differences` prove the answer is another
+ * object (the key was reused for something else): the operation fails. `warnings` are
+ * differences an honest answer can have too: the operation succeeds and reports them.
+ */
+export interface ReplayCheck {
+	differences: string[];
+	warnings: string[];
+}
+
+const difference = (label: string, got: unknown, wanted: unknown): string =>
+	`${label} is ${JSON.stringify(got ?? null)}, requested ${JSON.stringify(wanted ?? null)}`;
+
+/**
  * Liddie answers a create with a reused Idempotency-Key with the payment first created with
- * it, whatever the new request says. Compare what the answer shows: the create answer (no
- * `_id`) has the coin, and for a payment still waiting for the payer to pick a coin its
- * `amount` is the fiat amount; the detail view (`_id`) has the fiat amount and currency and
- * the references. An empty list means the answer matches the request.
+ * it, whatever the new request says. Only the identity of the order is proof of another
+ * payment: the fiat amount and currency and the merchantOrderId, customerId and extraId
+ * references. The coin is not: cross-chain processing rewrites a payment's `currency`, so a
+ * different coin is a warning. The create answer (no `_id`) carries no references; when it
+ * has no coin yet (whatever its status) its `amount` is the fiat amount. The detail view
+ * (`_id`) has the fiat amount and currency and the references.
  */
 export const paymentMismatches = (
 	requested: Record<string, unknown>,
 	payment: IDataObject,
-): string[] => {
+): ReplayCheck => {
 	const differences: string[] = [];
-	const add = (label: string, got: unknown, wanted: unknown): void => {
-		differences.push(
-			`${label} is ${JSON.stringify(got ?? null)}, requested ${JSON.stringify(wanted ?? null)}`,
+	const warnings: string[] = [];
+	if (
+		requested.currency !== undefined &&
+		payment.currency !== undefined &&
+		payment.currency !== requested.currency
+	) {
+		warnings.push(
+			`Liddie answered with coin ${JSON.stringify(payment.currency)}, not the requested ${JSON.stringify(requested.currency)}: the payment was processed on another chain, or this Idempotency-Key was already used for an earlier payment. Check the payment before you fulfil the order.`,
 		);
-	};
-	if (requested.currency !== undefined && payment.currency !== requested.currency) {
-		add('currency', payment.currency, requested.currency);
 	}
 	const isDetail = typeof payment._id === 'string';
 	if (!isDetail) {
-		if (
-			payment.status === 'AWAITING_CURRENCY' &&
-			payment.currency === undefined &&
-			payment.amount !== requested.amount
-		) {
-			add('fiat amount', payment.amount, requested.amount);
+		if (payment.currency === undefined && payment.amount !== requested.amount) {
+			differences.push(difference('fiat amount', payment.amount, requested.amount));
 		}
-		return differences;
+		return { differences, warnings };
 	}
 	if (payment.fiatAmount !== requested.amount) {
-		add('fiat amount', payment.fiatAmount, requested.amount);
+		differences.push(difference('fiat amount', payment.fiatAmount, requested.amount));
 	}
 	if (requested.fiatCurrency !== undefined && payment.fiatCurrency !== requested.fiatCurrency) {
-		add('fiat currency', payment.fiatCurrency, requested.fiatCurrency);
+		differences.push(difference('fiat currency', payment.fiatCurrency, requested.fiatCurrency));
 	}
 	for (const field of ['merchantOrderId', 'customerId', 'extraId']) {
-		if (!sameText(payment[field], requested[field])) add(field, payment[field], requested[field]);
+		if (!sameText(payment[field], requested[field])) {
+			differences.push(difference(field, payment[field], requested[field]));
+		}
 	}
-	return differences;
+	return { differences, warnings };
 };
 
 const replayError = (
@@ -246,7 +258,7 @@ const replayError = (
 		ctx.getNode(),
 		`Idempotency key ${key} already belongs to another payment (${paymentId})`,
 		{
-			description: `Liddie returned the payment first created with this key, and it does not match this request: ${differences.join('; ')}. No new payment was created. Use a key unique to this order (for example its order ID), or read the existing payment with Payment > Get.`,
+			description: `Liddie returned the payment first created with this key, and it is for another order: ${differences.join('; ')}. No new payment was created. Use a key unique to this order (for example its order ID), or read the existing payment with Payment > Get.`,
 			itemIndex,
 		},
 	);
@@ -273,8 +285,11 @@ async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataOb
 		throw unexpected(ctx, 'payment', i, outcome);
 	}
 	const paymentId = body.paymentId;
-	const answerDifferences = paymentMismatches(requested, body);
-	if (answerDifferences.length > 0) throw replayError(ctx, key, paymentId, answerDifferences, i);
+	const answer = paymentMismatches(requested, body);
+	if (answer.differences.length > 0) {
+		throw replayError(ctx, key, paymentId, answer.differences, i);
+	}
+	const warnings = [...answer.warnings];
 
 	if (explicit) {
 		// A key the user chose can be reused by mistake (the same order ID for two orders, a
@@ -293,9 +308,14 @@ async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataOb
 			);
 		}
 		if (!isPlainObject(detail) || detail._id !== paymentId) throw unexpected(ctx, 'payment', i);
-		const differences = paymentMismatches(requested, detail);
-		if (differences.length > 0) throw replayError(ctx, key, paymentId, differences, i);
+		const readBack = paymentMismatches(requested, detail);
+		if (readBack.differences.length > 0) {
+			throw replayError(ctx, key, paymentId, readBack.differences, i);
+		}
+		for (const warning of readBack.warnings)
+			if (!warnings.includes(warning)) warnings.push(warning);
 	}
+	const warning = warnings.length > 0 ? { warning: warnings.join(' ') } : {};
 
 	const { env } = await getEnvironment(ctx);
 	const link = checkoutUrl(env, body.invoiceUrl) ?? null;
@@ -311,10 +331,11 @@ async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataOb
 				merchantOrderId: orderRef === '' ? null : orderRef,
 				expiresAt: textOrNull(body.expiresAt),
 				idempotencyKey: key,
+				...warning,
 			},
 		];
 	}
-	return [{ ...body, checkoutUrl: link, idempotencyKey: key }];
+	return [{ ...body, checkoutUrl: link, idempotencyKey: key, ...warning }];
 }
 
 async function getPayment(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
@@ -415,23 +436,22 @@ async function simulatePayment(ctx: IExecuteFunctions, i: number): Promise<IData
 
 /**
  * Liddie answers a refund with a reused Idempotency-Key with the refund first made with it.
- * When the answer names the payment, amount or destination, they must be this request's.
+ * Only the identity of the refund is proof of another one: its payment and its destination.
+ * The amount is not: Liddie rounds a refund down to the coin's precision and answers with
+ * the rounded amount, so a different amount is a warning, never an error. The coin's
+ * precision is not checked before sending: neither the refund summary nor the currency list
+ * exposes the coin's decimals to an API key.
  */
 export const refundMismatches = (
 	requested: Record<string, unknown>,
 	paymentId: string,
 	refund: IDataObject,
-): string[] => {
+): ReplayCheck & { otherPayment: boolean } => {
 	const differences: string[] = [];
-	if (typeof refund.paymentId === 'string' && refund.paymentId !== paymentId) {
-		differences.push(`payment is ${refund.paymentId}, requested ${paymentId}`);
-	}
-	if (
-		typeof refund.amount === 'string' &&
-		typeof requested.amount === 'string' &&
-		canonicalDecimal(refund.amount) !== canonicalDecimal(requested.amount)
-	) {
-		differences.push(`amount is ${refund.amount}, requested ${requested.amount}`);
+	const warnings: string[] = [];
+	const otherPayment = typeof refund.paymentId === 'string' && refund.paymentId !== paymentId;
+	if (otherPayment) {
+		differences.push(`payment is ${String(refund.paymentId)}, requested ${paymentId}`);
 	}
 	if (
 		typeof refund.destination === 'string' &&
@@ -442,7 +462,16 @@ export const refundMismatches = (
 			`destination is ${refund.destination}, requested ${requested.destinationAddress}`,
 		);
 	}
-	return differences;
+	if (
+		typeof refund.amount === 'string' &&
+		typeof requested.amount === 'string' &&
+		canonicalDecimal(refund.amount) !== canonicalDecimal(requested.amount)
+	) {
+		warnings.push(
+			`Liddie refunded ${refund.amount}, not the requested ${requested.amount} (the amount is rounded down to the coin's precision, or this Idempotency-Key was already used for an earlier refund).`,
+		);
+	}
+	return { differences, warnings, otherPayment };
 };
 
 async function createRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
@@ -464,18 +493,31 @@ async function createRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObj
 	if (typeof refund.id !== 'string' || typeof refund.status !== 'string') {
 		throw unexpected(ctx, 'refund', i, outcome);
 	}
-	const differences = refundMismatches(request.body ?? {}, paymentId, refund);
-	if (differences.length > 0) {
+	const requested = request.body ?? {};
+	const check = refundMismatches(requested, paymentId, refund);
+	if (check.differences.length > 0) {
+		// Another payment proves a replay: this request's payment was never refunded. A
+		// different destination alone is reported as found, without claiming more.
+		const consequence = check.otherPayment
+			? `It belongs to another payment, so Liddie replayed that refund and no new refund was made for payment ${paymentId}.`
+			: `Check Refund > Get Many for payment ${paymentId} before you retry with a new key.`;
 		throw new NodeOperationError(
 			ctx.getNode(),
 			`Idempotency key ${key} already belongs to another refund (${refund.id})`,
 			{
-				description: `Liddie returned the refund first made with this key, and it does not match this request: ${differences.join('; ')}. No new refund was made. Use a key unique to each refund (for example your refund request ID), not one per order.`,
+				description: `Liddie answered with refund ${refund.id}, which does not match this request: ${check.differences.join('; ')}. ${consequence} Use a key unique to each refund (for example your refund request ID), not one per order.`,
 				itemIndex: i,
 			},
 		);
 	}
-	return [{ ...refund, idempotencyKey: key }];
+	return [
+		{
+			...refund,
+			idempotencyKey: key,
+			requestedAmount: textOrNull(requested.amount),
+			...(check.warnings.length > 0 ? { warning: check.warnings.join(' ') } : {}),
+		},
+	];
 }
 
 async function getRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
