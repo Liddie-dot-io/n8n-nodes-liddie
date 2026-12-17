@@ -14,6 +14,8 @@ import type { LiddieRequest } from './requests';
 
 export const CREDENTIAL_NAME = 'liddieApi';
 export const REQUEST_TIMEOUT_MS = 15_000;
+/** No documented answer comes close; a larger one is refused rather than read in full. */
+export const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 
 type LiddieContext = IExecuteFunctions | ILoadOptionsFunctions | IHookFunctions | IWebhookFunctions;
 
@@ -104,6 +106,7 @@ export async function liddieApiRequest(
 		ignoreHttpStatusErrors: true,
 		disableFollowRedirect: true,
 		timeout: REQUEST_TIMEOUT_MS,
+		maxResponseBodyBytes: MAX_RESPONSE_BYTES,
 		allowedDomains: new URL(env.apiBase).hostname,
 		headers: { Accept: 'application/json', ...(request.headers ?? {}) },
 	};

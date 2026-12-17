@@ -57,7 +57,7 @@ The credential test calls `GET /api/v1/currencies`. The key is only ever sent to
 
 - **Create**: create a payment. `Amount` is a **fiat** price in your display currency (USD or EUR), entered as a decimal string such as `49.90`. Choose the coin the payer pays in, or leave it empty to let the payer choose on the checkout page. The output contains `paymentId`, the crypto `amount` to pay, the `depositAddress` and `checkoutUrl`, the hosted checkout link to send the payer to.
 - **Get**: read one payment by its 24-character ID. This is the source of truth before you fulfil an order.
-- **Get Many**: list payments with filters (status, coin, creation window, search, abandoned checkouts). Liddie lists at most 10,000 payments per query; with **Return All** on a larger result, the node stops with an error instead of silently returning a partial list, so narrow the date window.
+- **Get Many**: list payments with filters (status, coin, creation window, search, abandoned checkouts). Creation dates and times are read in the workflow time zone and sent as exact UTC instants. Liddie lists at most 10,000 payments per query; with **Return All** on a larger result, the node stops with an error instead of silently returning a partial list, so narrow the date window.
 - **Cancel**: cancel a payment that has received nothing yet.
 - **Simulate (Sandbox)**: simulate a deposit (paid, partial, underpaid, overpaid, expire, cancel and more) on a sandbox payment. Refused with a production credential.
 
@@ -81,6 +81,10 @@ Each coin has a minimum payment amount. Below it, Liddie answers `400` with the 
 - **Get Many**: your balance per coin (`balance`, `reserved`, `available`, `pending`), as decimal strings.
 
 Withdrawals, payouts, API keys and webhook settings are not available with an API key; they live in the Liddie dashboard, behind two-factor authentication.
+
+### Use with AI agents
+
+The Liddie node can be used as a tool by n8n AI agents. Refund > Create sends funds to the address it is given and cannot be reversed. Do not give an agent a credential whose key has the `refunds:create` scope unless a person or a fixed rule checks every refund: a prompt can steer an agent to any address. A read-only key (`payments:read`, `refunds:read`, `ledger:read`) is the safe choice for agents.
 
 ## Liddie Trigger
 
@@ -108,12 +112,13 @@ Events: `payment.confirming`, `payment.partially_paid`, `payment.finished`, `pay
 **Respond** controls when Liddie gets its answer:
 
 - **Immediately**: as soon as the signature is verified.
-- **When Last Node Finishes**: only once the workflow succeeds. A failed workflow answers an error, so Liddie retries the delivery. Use this when the workflow stores the order state.
+- **When Last Node Finishes**: only once the workflow succeeds. A failed workflow answers an error, so Liddie retries the delivery. Use this when the workflow stores the order state, and keep the workflow under 10 seconds: Liddie retries slower answers, which produces duplicate deliveries.
 
 ### Handle webhooks safely
 
 - A webhook is a notification, not proof. Before you ship an order, read the payment with **Liddie > Payment > Get** and check its `status` (`SWEPT` or `FINISHED` means settled).
 - Check `underpaid` before you fulfil: `payment.finished` can carry `underpaid: true` when a short payment was settled.
+- Webhook amounts are JSON numbers. For exact decimal strings (`amountExact`, `amountPaidExact`, `netAmountExact`), read the payment with **Payment > Get**.
 - Liddie retries deliveries, and some events can arrive more than once. Deduplicate on `dedupeKey`, which is built from signed fields, for example with the **Remove Duplicates** node set to remove items seen in previous executions. `deliveryId` is an unsigned header.
 - The per-payment IPN callback (`ipnCallbackUrl`) uses a different signature scheme and is not handled by this trigger. Leave it unset, or point it elsewhere.
 

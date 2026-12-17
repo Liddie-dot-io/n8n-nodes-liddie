@@ -83,6 +83,8 @@ const runNode = async (params) => {
 		getCredentials: async () => credentials,
 		getNode: () => node,
 		getExecutionId: () => executionId,
+		getWorkflowDataProxy: () => ({ $runIndex: 0 }),
+		getTimezone: () => 'UTC',
 		continueOnFail: () => false,
 		helpers: { httpRequestWithAuthentication },
 	};

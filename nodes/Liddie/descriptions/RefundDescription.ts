@@ -76,7 +76,8 @@ export const refundFields: INodeProperties[] = [
 		required: true,
 		default: '',
 		displayOptions: show(['create']),
-		description: "The payer's address on the payment network. Crypto transfers cannot be reversed.",
+		description:
+			"The payer's address on the payment network. Crypto transfers cannot be reversed: never take this address from untrusted input or from an AI agent without a check.",
 	},
 	{
 		displayName: 'Additional Fields',

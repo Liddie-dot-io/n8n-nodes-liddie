@@ -317,7 +317,7 @@ export const buildSimulatePayment = (input: SimulatePaymentInput): LiddieRequest
 	const body: Record<string, unknown> = { scenario: input.scenario };
 	if (input.amount !== undefined && input.amount !== null && input.amount !== '') {
 		const amount = typeof input.amount === 'string' ? input.amount.trim() : input.amount;
-		if (typeof amount !== 'string' || !SIMULATION_AMOUNT_RE.test(amount)) {
+		if (typeof amount !== 'string' || !SIMULATION_AMOUNT_RE.test(amount) || !/[1-9]/.test(amount)) {
 			throw new LiddieInputError('Simulated amount must be a plain decimal string in the payment currency');
 		}
 		body.amount = amount;

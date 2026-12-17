@@ -19,6 +19,7 @@ import {
 	type LiddieRequest,
 	type PaymentListFilters,
 } from './requests';
+import { toInstant } from './time';
 import { getEnvironment, liddieApiRequest } from './transport';
 
 const isPlainObject = (value: unknown): value is IDataObject =>
@@ -37,14 +38,18 @@ const call = async (ctx: IExecuteFunctions, request: LiddieRequest, itemIndex: n
 	liddieApiRequest.call(ctx, request, itemIndex);
 
 /**
- * Idempotency key used when the user gives none: stable for one execution, node and item,
- * so n8n's "Retry On Fail" never creates a second payment or pays a refund twice.
+ * Idempotency key used when the user gives none: stable for one execution, node, run and
+ * item, so n8n's "Retry On Fail" never creates a second payment or pays a refund twice,
+ * while each pass of a loop (a new run of the node) gets its own key.
  */
 export const defaultIdempotencyKey = (ctx: IExecuteFunctions, operation: string, itemIndex: number): string => {
 	const executionId = ctx.getExecutionId();
-	if (typeof executionId !== 'string' || executionId === '') return `n8n-${randomUUID()}`;
+	const runIndex = ctx.getWorkflowDataProxy(itemIndex).$runIndex;
+	if (typeof executionId !== 'string' || executionId === '' || typeof runIndex !== 'number') {
+		return `n8n-${randomUUID()}`;
+	}
 	const digest = createHash('sha256')
-		.update(`${executionId}:${ctx.getNode().id}:${operation}:${itemIndex}`)
+		.update(`${executionId}:${ctx.getNode().id}:${runIndex}:${operation}:${itemIndex}`)
 		.digest('hex');
 	return `n8n-${digest}`;
 };
@@ -95,7 +100,13 @@ async function getPayment(ctx: IExecuteFunctions, i: number): Promise<IDataObjec
 export async function listPayments(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const returnAll = ctx.getNodeParameter('returnAll', i, false) as boolean;
 	const limit = returnAll ? Infinity : (ctx.getNodeParameter('limit', i, 50) as number);
-	const filters = ctx.getNodeParameter('filters', i, {}) as PaymentListFilters;
+	const rawFilters = ctx.getNodeParameter('filters', i, {}) as PaymentListFilters;
+	const timeZone = ctx.getTimezone();
+	const filters: PaymentListFilters = {
+		...rawFilters,
+		from: toInstant(rawFilters.from, timeZone),
+		to: toInstant(rawFilters.to, timeZone),
+	};
 	const pageSize = returnAll ? MAX_PAGE_SIZE : Math.min(Math.max(1, limit), MAX_PAGE_SIZE);
 	const maxPages = Math.ceil(MAX_LISTABLE_PAYMENTS / pageSize);
 	const results: IDataObject[] = [];
@@ -160,7 +171,9 @@ async function createRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObj
 		destinationAddress: ctx.getNodeParameter('destinationAddress', i),
 		idempotencyKey,
 	});
-	return [{ ...unwrapData(ctx, await call(ctx, request, i), 'refund', i), idempotencyKey }];
+	const refund = unwrapData(ctx, await call(ctx, request, i), 'refund', i);
+	if (typeof refund.id !== 'string' || typeof refund.status !== 'string') throw unexpected(ctx, 'refund', i);
+	return [{ ...refund, idempotencyKey }];
 }
 
 async function getRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {

@@ -86,7 +86,7 @@ export class LiddieTrigger implements INodeType {
 						name: 'When Last Node Finishes',
 						value: 'lastNode',
 						description:
-							'Acknowledge only when the workflow succeeds, so Liddie retries the delivery if the workflow fails',
+							'Acknowledge only when the workflow succeeds, so Liddie retries the delivery if it fails. Liddie expects an answer within 10 seconds; a slower workflow gets duplicate deliveries.',
 					},
 				],
 				default: 'onReceived',
@@ -143,14 +143,16 @@ export class LiddieTrigger implements INodeType {
 			return reject(this);
 		}
 
-		let env: LiddieEnvironment | undefined;
+		let env: LiddieEnvironment;
 		try {
 			env = resolveEnvironment(credentials);
 		} catch (error) {
-			this.logger.warn(`Liddie credential check failed: ${(error as Error).message}`);
+			// Without a known environment the sandbox guard below cannot run: fail closed.
+			this.logger.warn(`Liddie webhook rejected: credential check failed: ${(error as Error).message}`);
+			return reject(this);
 		}
 		// A sandbox delivery (livemode false) is test data: never start a production workflow on it.
-		if (env?.name === 'production' && verified.payload.livemode === false) {
+		if (env.name === 'production' && verified.payload.livemode === false) {
 			this.logger.warn('Liddie webhook ignored: sandbox delivery received with a production credential');
 			return { webhookResponse: { ok: true, ignored: 'sandbox delivery' } };
 		}

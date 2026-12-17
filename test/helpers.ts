@@ -46,6 +46,8 @@ export const executeHarness = (options: {
 	creds?: ICredentialDataDecryptedObject;
 	continueOnFail?: boolean;
 	executionId?: string;
+	runIndex?: number;
+	timezone?: string;
 }): Harness => {
 	const paramList = Array.isArray(options.params) ? options.params : [options.params];
 	const queue = [...(options.responses ?? [])];
@@ -59,6 +61,8 @@ export const executeHarness = (options: {
 		getCredentials: async () => options.creds ?? credentials(),
 		getNode: () => NODE,
 		getExecutionId: () => options.executionId ?? 'exec-1',
+		getWorkflowDataProxy: () => ({ $runIndex: options.runIndex ?? 0 }),
+		getTimezone: () => options.timezone ?? 'UTC',
 		continueOnFail: () => options.continueOnFail ?? false,
 		helpers: {
 			httpRequestWithAuthentication: async (_name: string, request: IHttpRequestOptions) => {

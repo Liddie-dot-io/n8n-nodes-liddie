@@ -129,6 +129,18 @@ describe('Liddie Trigger: webhook', () => {
 	});
 });
 
+describe('Liddie Trigger: credential problems', () => {
+	it('should answer 401 when the credential environment cannot be resolved', async () => {
+		const { ctx, response } = webhookHarness({
+			...delivery(finished),
+			creds: credentials({ environment: 'production' }),
+		});
+		const result = await trigger.webhook.call(ctx);
+		expect(response.statusCode).toBe(401);
+		expect(result.workflowData).toBeUndefined();
+	});
+});
+
 describe('Liddie Trigger: activation', () => {
 	it('should refuse activation without a webhook secret', async () => {
 		await expect(trigger.webhookMethods.default.create.call(hookHarness(credentials({ webhookSecret: '  ' })))).rejects.toBeInstanceOf(

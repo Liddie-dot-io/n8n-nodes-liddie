@@ -255,5 +255,6 @@ describe('buildSimulatePayment', () => {
 		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'steal' })).toThrow();
 		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '01.5' })).toThrow();
 		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'paid', confirmations: 'fast' })).toThrow();
+		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '0.000' })).toThrow();
 	});
 });

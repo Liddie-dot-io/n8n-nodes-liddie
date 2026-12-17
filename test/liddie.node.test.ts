@@ -87,6 +87,33 @@ describe('Liddie node: requests', () => {
 		expect(key(other)).not.toBe(key(first));
 	});
 
+	it('should give each pass of a loop its own default idempotency key', async () => {
+		const first = await run(createParams(), [{ statusCode: 201, body: createdPayment }], { runIndex: 0 });
+		const second = await run(createParams(), [{ statusCode: 201, body: createdPayment }], { runIndex: 1 });
+		expect(second.requests[0].headers?.['Idempotency-Key']).not.toBe(first.requests[0].headers?.['Idempotency-Key']);
+	});
+
+	it('should send creation windows as UTC instants in the workflow time zone', async () => {
+		const { requests } = await run(
+			{
+				resource: 'payment',
+				operation: 'getAll',
+				returnAll: false,
+				limit: 10,
+				filters: { from: '2026-07-01T00:00:00', to: '2026-12-01T09:30:00', status: 'FINISHED' },
+			},
+			[{ statusCode: 200, body: { items: [], total: 0 } }],
+			{ timezone: 'Europe/Madrid' },
+		);
+		expect(requests[0].qs).toMatchObject({ from: '2026-06-30T22:00:00.000Z', to: '2026-12-01T08:30:00.000Z' });
+		const passthrough = await run(
+			{ resource: 'payment', operation: 'getAll', returnAll: false, limit: 10, filters: { from: '2026-07-01', to: '2026-12-01T09:30:00+02:00' } },
+			[{ statusCode: 200, body: { items: [], total: 0 } }],
+			{ timezone: 'Europe/Madrid' },
+		);
+		expect(passthrough.requests[0].qs).toMatchObject({ from: '2026-07-01', to: '2026-12-01T09:30:00+02:00' });
+	});
+
 	it('should send the idempotency key the user gives', async () => {
 		const { requests } = await run(createParams({ idempotencyKey: 'order-1042' }), [
 			{ statusCode: 201, body: createdPayment },
@@ -287,6 +314,11 @@ describe('Liddie node: errors', () => {
 			{ statusCode: 200, body: { ok: false, data: {} } },
 		]);
 		expect(refund.error.message).toMatch(/Unexpected/);
+		const refundCreate = await runError(
+			{ resource: 'refund', operation: 'create', paymentId: PAYMENT_ID, amount: '0.1', destinationAddress: 'ltc1qpayer', additionalFields: {} },
+			[{ statusCode: 200, body: { ok: true, data: {} } }],
+		);
+		expect(refundCreate.error.message).toMatch(/Unexpected/);
 		const cancel = await runError({ resource: 'payment', operation: 'cancel', paymentId: PAYMENT_ID }, [
 			{ statusCode: 200, body: { success: 'yes' } },
 		]);
