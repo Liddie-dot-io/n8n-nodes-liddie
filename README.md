@@ -41,7 +41,7 @@ Give the key only the scopes your workflows need:
 
 | Operation | Key scope |
 |-----------|-----------|
-| Payment: Create, Simulate (Sandbox) | `payments:create` |
+| Payment: Create, Simulate (Sandbox) | `payments:create` (plus `payments:read` when you set an Idempotency Key: the node reads the payment back to check it, see below) |
 | Payment: Get, Get Many | `payments:read` |
 | Payment: Cancel | `payments:cancel` |
 | Refund: Create | `refunds:create` (moves money: grant it only to workflows that must refund) |
@@ -49,25 +49,38 @@ Give the key only the scopes your workflows need:
 | Balance: Get Many | `ledger:read` |
 | Currency: Get Many | any key |
 
-The credential test calls `GET /api/v1/currencies`. The key is only ever sent to the Liddie origin of the selected environment: requests do not follow redirects, and the key never appears in error messages.
+The credential test calls `GET /api/v1/currencies` on the origin of the selected environment, and only when the key prefix matches it: a `lid_live_` key under Sandbox (or a `lid_test_` key under Production) is pointed at a reserved `.invalid` host name that never resolves, so the test fails with `api-key-does-not-match-environment.invalid` in the error and the key is not sent anywhere.
+
+The key is only ever sent to the Liddie origin of the selected environment: requests do not follow redirects, the key is removed from any server text before it is shown, and it never appears in error messages. The credential can only be used by the Liddie nodes: n8n refuses it to every other node, the HTTP Request node included, so a workflow cannot send the key to another host.
 
 ## Operations
 
 ### Payment
 
-- **Create**: create a payment. `Amount` is a **fiat** price in your display currency (USD or EUR), entered as a decimal string such as `49.90`. Choose the coin the payer pays in, or leave it empty to let the payer choose on the checkout page. The output contains `paymentId`, the crypto `amount` to pay, the `depositAddress` and `checkoutUrl`, the hosted checkout link to send the payer to.
-- **Get**: read one payment by its 24-character ID. This is the source of truth before you fulfil an order.
-- **Get Many**: list payments with filters (status, coin, creation window, search, abandoned checkouts). Creation dates and times are read in the workflow time zone and sent as exact UTC instants. Liddie lists at most 10,000 payments per query; with **Return All** on a larger result, the node stops with an error instead of silently returning a partial list, so narrow the date window.
+- **Create**: create a payment. `Amount` is a **fiat** price in your display currency (USD or EUR), entered as a decimal string such as `49.90`. Choose the coin the payer pays in, or leave it empty to let the payer choose on the checkout page. With **Simplify** on (the default) the output is `id`, `status`, `currency`, the crypto `amount` to pay as a decimal string, `depositAddress`, `checkoutUrl` (the hosted checkout link to send the payer to), `merchantOrderId`, `expiresAt` and the `idempotencyKey` used. With Simplify off it is the full API answer (`paymentId`, `amount` as a JSON number, `feeAmount`, `netAmount`, `invoiceUrl` and more) plus `checkoutUrl` and `idempotencyKey`.
+- **Get**: read one payment by its 24-character ID. This is the source of truth before you fulfil an order. With **Simplify** on the output is `id`, `status`, `currency`, `amount`, `amountPaid`, `netAmount` (exact decimal strings), `underpaidAmount`, `fiatAmount`, `fiatCurrency`, `checkoutUrl`, `merchantOrderId`, `createdAt` and `expiresAt`; turn it off for every field of the payment (`amountExact`, `txIds`, `confirmations`, `basis`, the fiat breakdown, `metadata` and more).
+- **Get Many**: list payments with filters (status, coin, creation window, search, abandoned checkouts). Creation dates and times are read in the workflow time zone and sent as exact UTC instants: a date without a time means the whole day (from its first to its last millisecond), and a time that a daylight-saving change skips moves forward by the gap, as in the rest of n8n. Liddie lists at most 10,000 payments per query; with **Return All** on a larger result, the node stops with an error instead of silently returning a partial list, so narrow the date window. A payment repeated across two pages is returned once. **Limit** must be a whole number from 1 to 10,000.
 - **Cancel**: cancel a payment that has received nothing yet.
 - **Simulate (Sandbox)**: simulate a deposit (paid, partial, underpaid, overpaid, expire, cancel and more) on a sandbox payment. Refused with a production credential.
 
-Amounts are validated before any request: up to 12 integer digits, 8 decimals and 15 significant digits, with no sign, exponent or separators, so the amount sent is exactly the amount entered. Every payment is created with an `Idempotency-Key`: set your order ID in **Idempotency Key**, or the node uses a key unique to the execution and item, so n8n's **Retry On Fail** never creates a second payment.
+Amounts are validated before any request: up to 12 integer digits, 8 decimals and 15 significant digits, with no sign, exponent or separators, so the amount sent is exactly the amount entered. Order, customer and search references given as numbers by an expression are sent as their decimal text.
 
-Each coin has a minimum payment amount. Below it, Liddie answers `400` with the code `AMOUNT_BELOW_MINIMUM` and the minimum (older deployments answer a bare `Payment creation failed`, which the node shows with a hint to use a larger amount or another coin).
+Each coin has a minimum payment amount. Below it, the node shows Liddie's own message and code: the sandbox answers `400` with `AMOUNT_BELOW_MINIMUM` and a message that names the minimum (for example `Minimum amount for BTC is 23.00 EUR [AMOUNT_BELOW_MINIMUM]`). A deployment that answers a bare `Payment creation failed` instead is shown with a hint listing the common causes, the minimum among them.
+
+### Idempotency keys and retries
+
+Every payment and refund is created with an `Idempotency-Key`. Liddie answers a repeated key with the object it first created, so a retry cannot charge or pay twice.
+
+- When **Idempotency Key** is empty, the node uses a key derived from the execution, the node, the run and the item. n8n's **Retry On Fail** and a loop that reaches the node again in the same execution behave correctly with it. **Re-running an execution from the Executions list starts a new execution, and so a new key**: Liddie cannot tell it is the same order, and creates a second payment or pays a second refund.
+- To be safe across re-runs, set an explicit key that is stable for the business object: the order ID for **Payment > Create**, your refund request ID for **Refund > Create**. Use a key per refund, never per order: a second refund of the same order with the order ID as key would return the first refund instead of paying the second.
+- A number from an expression (`{{ $json.refundRequestId }}` = `1042`) is sent as `1042`. A value that is neither text nor a number is refused, never replaced by the default key.
+- A key reused by mistake is caught: when Liddie returns an older payment or refund whose coin, fiat amount, order reference, amount, destination or payment does not match the request, the node stops with an error naming the differences instead of reporting success. With an explicit key on **Payment > Create** the node reads the payment back for this check, which needs the `payments:read` scope.
+
+**When the outcome is unknown.** If **Payment > Create**, **Refund > Create** or **Payment > Cancel** ends with a timeout, a network error, a `5xx` or an answer of the wrong shape, Liddie may have completed it before the answer was lost. The error then says so and includes the Idempotency-Key that was used. Before you retry, check with **Payment > Get Many** (search by the merchant order ID) or **Refund > Get Many**, then retry with that same key in **Idempotency Key**: Liddie returns the existing object instead of creating another.
 
 ### Refund
 
-- **Create**: send part or all of a settled payment back to the payer. The amount is a crypto decimal string in the payment's currency, at most the refundable amount; the network fee is deducted from it. The idempotency key works as for payments. If Liddie answers `REFUND_FAILED_RETRY_NEW_KEY`, the earlier refund with that key failed without moving funds: retry with a new key.
+- **Create**: send part or all of a settled payment back to the payer. The amount is a crypto decimal string in the payment's currency, at most the refundable amount; the network fee is deducted from it. A number is refused, because it may already have lost digits: map an exact string field such as `amountPaidExact` (from **Payment > Get** with Simplify off) or `amountPaid` (Simplify on). The idempotency key works as described above; use one key per refund. If Liddie answers `REFUND_FAILED_RETRY_NEW_KEY`, the earlier refund with that key failed without moving funds: retry with a new key.
 - **Get**: read one refund (`pending`, `refunded` with `txHash`, or `failed`).
 - **Get Many**: the refunds of a payment.
 - **Get Refundable Amount**: how much of a payment can still be refunded.
@@ -84,7 +97,7 @@ Withdrawals, payouts, API keys and webhook settings are not available with an AP
 
 ### Use with AI agents
 
-The Liddie node can be used as a tool by n8n AI agents. Refund > Create sends funds to the address it is given and cannot be reversed. Do not give an agent a credential whose key has the `refunds:create` scope unless a person or a fixed rule checks every refund: a prompt can steer an agent to any address. A read-only key (`payments:read`, `refunds:read`, `ledger:read`) is the safe choice for agents.
+The Liddie node can be used as a tool by n8n AI agents. **Refund > Create** sends funds to the address it is given and cannot be reversed, and **Payment > Cancel** ends a payment. Both are refused when the node runs as an agent tool, unless you turn on **Allow Use by AI Agents** on that node (shown only on the tool). Even then, do not give an agent a credential whose key has the `refunds:create` scope unless a person or a fixed rule checks every refund: a prompt can steer an agent to any address. A read-only key (`payments:read`, `refunds:read`, `ledger:read`) is the safe choice for agents.
 
 ## Liddie Trigger
 
@@ -93,6 +106,8 @@ The Liddie node can be used as a tool by n8n AI agents. Refund > Create sends fu
 3. Choose the **Events** that start the workflow. Other verified events are acknowledged with `200` and ignored.
 
 Every delivery is verified the way the official Liddie SDKs do it: `HMAC-SHA256(secret, "<timestamp>.<raw body>")` from the `x-liddie-sig` and `x-liddie-timestamp` headers, compared in constant time over the raw bytes received, with a 300-second replay window. A delivery with a missing, malformed, wrong or stale signature is answered `401` and starts nothing. A sandbox delivery (`livemode: false`) never starts a workflow that uses a production credential.
+
+The output `livemode` is `true` only with a Production credential and a body that does not say `livemode: false` (production bodies carry no `livemode` field). With a Sandbox credential it is always `false`.
 
 The trigger outputs:
 
@@ -107,7 +122,7 @@ The trigger outputs:
 }
 ```
 
-Events: `payment.confirming`, `payment.partially_paid`, `payment.finished`, `payment.expired`, `payment.cancelled`, `payment.cross_chain_processed`, `payment.repeat_deposit_processed`.
+Events (as listed in the node, with the API value): Payment Confirming (`payment.confirming`), Payment Partially Paid (`payment.partially_paid`), Payment Finished (`payment.finished`), Payment Expired (`payment.expired`), Payment Cancelled (`payment.cancelled`), Payment Cross-Chain Processed (`payment.cross_chain_processed`), Payment Repeat Deposit Processed (`payment.repeat_deposit_processed`). The API also reserves `payment.confirmed` and `payment.failed`, which Liddie does not send in the current release; should it start to, they reach the workflow only with **All Events**.
 
 **Respond** controls when Liddie gets its answer:
 
@@ -117,8 +132,8 @@ Events: `payment.confirming`, `payment.partially_paid`, `payment.finished`, `pay
 ### Handle webhooks safely
 
 - A webhook is a notification, not proof. Before you ship an order, read the payment with **Liddie > Payment > Get** and check its `status` (`SWEPT` or `FINISHED` means settled).
-- Check `underpaid` before you fulfil: `payment.finished` can carry `underpaid: true` when a short payment was settled.
-- Webhook amounts are JSON numbers. For exact decimal strings (`amountExact`, `amountPaidExact`, `netAmountExact`), read the payment with **Payment > Get**.
+- Check `underpaid` before you fulfil: `payment.finished` can carry `underpaid: true` when a short payment was settled. The `underpaid` flag is part of the webhook body (`payload.underpaid` in the trigger output); **Payment > Get** has no such flag, only `underpaidAmount`.
+- Webhook amounts are JSON numbers. For exact decimal strings, read the payment with **Payment > Get** (`amount`, `amountPaid` and `netAmount` with Simplify on; `amountExact`, `amountPaidExact` and `netAmountExact` with Simplify off).
 - Liddie retries deliveries, and some events can arrive more than once. Deduplicate on `dedupeKey`, which is built from signed fields, for example with the **Remove Duplicates** node set to remove items seen in previous executions. `deliveryId` is an unsigned header.
 - The per-payment IPN callback (`ipnCallbackUrl`) uses a different signature scheme and is not handled by this trigger. Leave it unset, or point it elsewhere.
 
@@ -127,7 +142,7 @@ Events: `payment.confirming`, `payment.partially_paid`, `payment.finished`, `pay
 **Create a checkout link for a new order**
 
 1. A trigger with the order (Webhook, form, shop node).
-2. **Liddie** > Payment > Create: Amount `{{ $json.total }}`, Currency `LTC` (or empty), Additional Fields > Merchant Order ID and Idempotency Key `{{ $json.orderId }}`.
+2. **Liddie** > Payment > Create: Amount `{{ $json.total }}`, Currency `LTC` (or empty), Additional Fields > Merchant Order ID and Idempotency Key `{{ $json.orderId }}` (the key needs the `payments:read` scope as well).
 3. Send `{{ $json.checkoutUrl }}` to the customer.
 
 **Mark orders as paid**
@@ -135,7 +150,7 @@ Events: `payment.confirming`, `payment.partially_paid`, `payment.finished`, `pay
 1. **Liddie Trigger**, Events `payment.finished`, Respond **When Last Node Finishes**.
 2. **Remove Duplicates** on `{{ $json.dedupeKey }}` across executions.
 3. **Liddie** > Payment > Get with `{{ $json.paymentId }}`.
-4. **If** `status` is `SWEPT` or `FINISHED` and `underpaid` is false: mark the order paid in your system.
+4. **If** `{{ $json.status }}` (from Payment > Get) is `SWEPT` or `FINISHED` and `{{ $('Liddie Trigger').item.json.payload.underpaid }}` (from the signed webhook) is `false`: mark the order paid in your system, matching it by `{{ $json.merchantOrderId }}`.
 
 **Test end to end in the sandbox**
 
@@ -143,17 +158,19 @@ Use a Sandbox credential, create a payment of 30 USD or more, then **Liddie** > 
 
 ## Compatibility
 
-- Requires n8n 1.x or later (community node API version 1).
-- Tested with n8n 3.6.5 (`n8nio/n8n` Docker image), the n8n-node CLI 1.6 and n8n-workflow 3.6.
+- Tested with n8n 3.6.5 (`n8nio/n8n` Docker image), the n8n-node CLI 1.6 and n8n-workflow 3.6. Older n8n versions are not tested. The credential restriction to the Liddie nodes and the **Allow Use by AI Agents** field need an n8n version that supports `restrictToSupportedNodes` and the `@tool` display option; 3.6.5 does.
+- `n8n-workflow` is a peer dependency with the range `*`, as in n8n's own node template: n8n provides its own copy at runtime, so the range only matters to npm at install time, where a narrower range could make npm refuse to install the package beside an n8n that bundles another version.
 
 ## Development
 
 ```bash
 npm ci
-npm run lint        # n8n-node lint
-npm run typecheck   # tsc over nodes, credentials and tests
-npm test            # vitest
-npm run build       # n8n-node build
+npm run lint          # n8n-node lint
+npm run format:check  # prettier
+npm run typecheck     # tsc over nodes, credentials and tests
+npm test              # vitest
+npm run build         # n8n-node build
+npm run check         # all of the above
 ```
 
 `scripts/sandbox-smoke.mjs` runs the built nodes against the live sandbox. It reads `LIDDIE_API_KEY` and `LIDDIE_WEBHOOK_SECRET` from the env file given as its first argument and never prints them. It is not part of the published package.

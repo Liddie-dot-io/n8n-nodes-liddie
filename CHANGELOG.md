@@ -9,11 +9,18 @@ All notable changes to this package are documented here. The format follows
 ### Added
 
 - Liddie API credential: sandbox or production environment, secret API key checked
-  against the environment, optional webhook signing secret. Tested with
-  `GET /api/v1/currencies`.
+  against the environment, optional webhook signing secret. Usable only by the Liddie
+  nodes. Tested with `GET /api/v1/currencies`, sent only when the key matches the
+  environment.
 - Liddie node:
   - Payment: Create (with hosted checkout link and idempotency key), Get, Get Many
-    (paged, with filters), Cancel, Simulate (Sandbox).
+    (paged, with filters), Cancel, Simulate (Sandbox). Create and Get have a Simplify
+    option.
+  - Idempotency keys: a per-execution default, numbers from expressions accepted, a
+    reused key that returns a different payment or refund is reported as an error, and
+    an unknown outcome (timeout, network error, 5xx) names the key to retry with.
+  - Refund Create and Payment Cancel are refused when the node runs as an AI agent tool,
+    unless "Allow Use by AI Agents" is turned on.
   - Refund: Create, Get, Get Many, Get Refundable Amount.
   - Currency: Get Many.
   - Balance: Get Many.
