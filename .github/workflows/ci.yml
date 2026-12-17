@@ -22,23 +22,26 @@ jobs:
       matrix:
         node: ['22', '24']
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      - run: npm ci
+      # No install script of a dependency is needed to build or test this package.
+      - run: npm ci --ignore-scripts
       - name: Lint
         run: npm run lint
       - name: Typecheck
         run: npm run typecheck
+      - name: Format
+        run: npm run format:check
       - name: Test
         run: npm test
       - name: Build
         run: npm run build
       - name: Pack
         run: |
-          npm pack
-          ls -l liddie-n8n-nodes-liddie-*.tgz
+          npm pack --ignore-scripts
+          tar -tzf liddie-n8n-nodes-liddie-*.tgz

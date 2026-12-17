@@ -1,22 +1,81 @@
 name: Publish
 
 # Publishes @liddie/n8n-nodes-liddie to npm when a version tag (v1.2.3) is pushed.
-# Uses npm trusted publishing (OIDC) with provenance, as n8n requires for verified
-# community nodes: no npm token is stored in this repository. A trusted publisher is
-# configured on npmjs.com for this package, pointing at this repository and this
-# workflow file. A version that is already on the registry is skipped, so re-running a
-# half-finished release is safe.
+#
+# Two jobs, so the code that runs the build and the tests never holds the publish
+# credential:
+# - build: checks the tag, lints, tests, builds and packs the tarball, without any
+#   id-token permission. Dependencies are installed with --ignore-scripts: no install
+#   script of a dependency is needed to build or test this package.
+# - publish: in the "npm" environment, with id-token: write for npm trusted publishing
+#   (OIDC) and provenance, as n8n requires for verified community nodes. It checks out
+#   nothing and runs no project code: it publishes the tarball the build job uploaded.
+#
+# No npm token is stored in this repository: a trusted publisher is configured on
+# npmjs.com for this package, this repository and this workflow file. A version already
+# on the registry is skipped, so re-running a half-finished release is safe.
+#
+# Actions are pinned by full commit SHA (the version is in the comment) and npm by exact
+# version, so a moved tag cannot change what runs here.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ['v*']
 
 permissions:
   contents: read
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the tag matches the package version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "v$version" = "$TAG" || { echo "Tag $TAG does not match version $version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check the tagged commit is on main
+        env:
+          TAGGED_SHA: ${{ github.sha }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$TAGGED_SHA" origin/main || { echo "Tagged commit $TAGGED_SHA is not on main"; exit 1; }
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - name: Pack
+        id: pack
+        run: |
+          tarball=$(npm pack --ignore-scripts --silent)
+          test -f "$tarball"
+          tar -tzf "$tarball"
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: ${{ steps.pack.outputs.tarball }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment:
       name: npm
       url: https://www.npmjs.com/package/@liddie/n8n-nodes-liddie
@@ -24,26 +83,23 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - name: Use an npm that supports trusted publishing
-        run: npm install -g npm@latest
-      - name: Check the tag matches the package version
-        run: |
-          version=$(node -p "require('./package.json').version")
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
-      - run: npm ci
-      - run: npm run check
+        run: npm install -g npm@11.21.3
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
       - name: Publish @liddie/n8n-nodes-liddie
-        # RELEASE_MODE lets the n8n-node prepublishOnly guard through; it only blocks
-        # publishing that bypasses this workflow.
         env:
-          RELEASE_MODE: "true"
+          VERSION: ${{ needs.build.outputs.version }}
+          TARBALL: ${{ needs.build.outputs.tarball }}
         run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "$(npm view "@liddie/n8n-nodes-liddie@$version" version 2>/dev/null)" = "$version" ]; then echo "@liddie/n8n-nodes-liddie@$version is already published"; else npm publish --provenance --access public; fi
+          test -f "$TARBALL"
+          if [ "$(npm view "@liddie/n8n-nodes-liddie@$VERSION" version 2>/dev/null)" = "$VERSION" ]; then
+            echo "@liddie/n8n-nodes-liddie@$VERSION is already published"
+          else
+            npm publish "./$TARBALL" --provenance --access public --ignore-scripts
+          fi
