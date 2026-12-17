@@ -15,6 +15,13 @@ name: Publish
 # npmjs.com for this package, this repository and this workflow file. A version already
 # on the registry is skipped, so re-running a half-finished release is safe.
 #
+# Releases are fully automatic: a vX.Y.Z tag on main publishes with no approval step. The
+# tag==version and main-ancestry checks below only catch mistakes; they do not control
+# who can release. The controls are in the repository and npm settings: only the
+# Liddie-dot-io account can push to this repository and its tags (no collaborators), and
+# the npm trusted publisher is pinned to this repository, this workflow file and the
+# "npm" environment. See RELEASING in README.md.
+#
 # Actions are pinned by full commit SHA (the version is in the comment) and npm by exact
 # version, so a moved tag cannot change what runs here.
 

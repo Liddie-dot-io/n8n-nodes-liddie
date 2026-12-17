@@ -176,6 +176,16 @@ npm run check         # all of the above
 
 `scripts/sandbox-smoke.mjs` runs the built nodes against the live sandbox. It reads `LIDDIE_API_KEY` and `LIDDIE_WEBHOOK_SECRET` from the env file given as its first argument and never prints them. It is not part of the published package.
 
+## Releasing
+
+Releases are fully automatic: pushing a `vX.Y.Z` tag on `main` publishes that version to npm, with no manual approval step. Bump the version in `package.json`, add a `CHANGELOG.md` entry, commit on `main`, then tag the commit and push the tag.
+
+What keeps a release in the right hands:
+
+1. Only the Liddie-dot-io account can push to this repository and its tags; it has no collaborators.
+2. The npm trusted publisher for `@liddie/n8n-nodes-liddie` is pinned to this repository, the `publish.yml` workflow and the `npm` environment, so no other repository, workflow or token can publish the package.
+3. The workflow refuses a tag that does not match the `package.json` version or that points at a commit not on `main`. These checks catch mistakes; they are not an access control on their own.
+
 ## Resources
 
 - [Liddie API documentation](https://docs.liddie.io)
