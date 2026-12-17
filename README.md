@@ -49,7 +49,7 @@ Give the key only the scopes your workflows need:
 | Balance: Get Many | `ledger:read` |
 | Currency: Get Many | any key |
 
-The credential test calls `GET /api/v1/currencies` on the origin of the selected environment, and only when the key prefix matches it: a `lid_live_` key under Sandbox (or a `lid_test_` key under Production) is pointed at a reserved `.invalid` host name that never resolves, so the test fails with `api-key-does-not-match-environment.invalid` in the error and the key is not sent anywhere.
+The credential test calls `GET /api/v1/currencies` on the origin of the selected environment, and only when the key prefix matches it: a `lid_live_` key under Sandbox (or a `lid_test_` key under Production) is pointed at the reserved host name `api-key-does-not-match-environment.invalid`, which never resolves: the test fails with `ENOTFOUND` and the key is not sent anywhere. Check that the key prefix matches the environment when you see it.
 
 The key is only ever sent to the Liddie origin of the selected environment: requests do not follow redirects, the key is removed from any server text before it is shown, and it never appears in error messages. The credential can only be used by the Liddie nodes: n8n refuses it to every other node, the HTTP Request node included, so a workflow cannot send the key to another host.
 
