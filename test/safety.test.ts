@@ -286,6 +286,18 @@ describe('reused idempotency key', () => {
 });
 
 describe('redaction', () => {
+	it('should redact a key echoed cut short or upper-cased as the code', () => {
+		const details = describeApiError(
+			400,
+			{ error: { code: LIVE_KEY.toUpperCase(), message: `${LIVE_KEY.slice(0, -1)}...` } },
+			undefined,
+			LIVE_KEY,
+		);
+		expect(details.code).toBeUndefined();
+		expect(details.message).toBe('[redacted]...');
+		expect(details.message.toLowerCase()).not.toContain('lid_live');
+	});
+
 	it('should redact the key before cutting a long message', () => {
 		for (const pad of [260, 280, 295, 299]) {
 			const details = describeApiError(

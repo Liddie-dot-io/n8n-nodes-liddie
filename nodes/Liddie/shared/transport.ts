@@ -43,8 +43,17 @@ const MAX_MESSAGE_LENGTH = 300;
 const SAFE_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /** Remove a secret from text that will be shown to the user, should a server ever echo it. */
-export const redact = (text: string | undefined, secret: string): string | undefined =>
-	text === undefined || secret.length < 8 ? text : text.split(secret).join('[redacted]');
+/**
+ * Any API-key-shaped token, in any letter case: a server may echo the key cut short, or
+ * upper-cased as an error code, and neither matches the key exactly.
+ */
+const KEY_SHAPED_RE = /lid_(?:live|test)_[A-Za-z0-9_-]*/gi;
+
+export const redact = (text: string | undefined, secret: string): string | undefined => {
+	if (text === undefined) return text;
+	const withoutKey = secret.length < 8 ? text : text.split(secret).join('[redacted]');
+	return withoutKey.replace(KEY_SHAPED_RE, '[redacted]');
+};
 
 /**
  * Make server or transport text safe to show: the secret is removed FIRST (truncating first
