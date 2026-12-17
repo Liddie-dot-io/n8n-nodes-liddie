@@ -1,4 +1,5 @@
 import type {
+	IDataObject,
 	IExecuteFunctions,
 	ILoadOptionsFunctions,
 	INodeExecutionData,
@@ -70,8 +71,15 @@ export class Liddie implements INodeType {
 	methods = {
 		loadOptions: {
 			async getCurrencies(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const currencies =
-					normalizeCurrencies(await liddieApiRequest.call(this, buildListCurrencies())) ?? [];
+				const currencies = normalizeCurrencies(
+					await liddieApiRequest.call(this, buildListCurrencies()),
+				);
+				if (currencies === undefined) {
+					// An empty list would read as "no coins enabled": show the problem instead.
+					throw new NodeOperationError(this.getNode(), 'Unexpected currency list from Liddie', {
+						description: 'The response did not have the documented shape, so it was not used.',
+					});
+				}
 				const options = currencies.map((entry) => ({
 					name:
 						typeof entry.name === 'string'
@@ -90,8 +98,8 @@ export class Liddie implements INodeType {
 
 		for (let i = 0; i < items.length; i++) {
 			try {
-				const resource = this.getNodeParameter('resource', i) as string;
-				const operation = this.getNodeParameter('operation', i) as string;
+				const resource = String(this.getNodeParameter('resource', i));
+				const operation = String(this.getNodeParameter('operation', i));
 				const handler = getHandler(resource, operation);
 				if (handler === undefined) {
 					throw new NodeOperationError(
@@ -111,13 +119,17 @@ export class Liddie implements INodeType {
 				} else if (error instanceof LiddieInputError || error instanceof LiddieConfigError) {
 					wrapped = new NodeOperationError(this.getNode(), error.message, { itemIndex: i });
 				} else {
-					wrapped = new NodeOperationError(this.getNode(), 'Liddie operation failed', {
+					wrapped = new NodeOperationError(this.getNode(), 'Liddie operation did not complete', {
 						description: error instanceof Error ? error.name : undefined,
 						itemIndex: i,
 					});
 				}
 				if (this.continueOnFail()) {
-					returnData.push({ json: { error: wrapped.message }, pairedItem: { item: i } });
+					// The description carries what to check and the Idempotency-Key to reuse when
+					// the outcome of a payment or refund is unknown.
+					const json: IDataObject = { error: wrapped.message };
+					if (typeof wrapped.description === 'string') json.description = wrapped.description;
+					returnData.push({ json, pairedItem: { item: i } });
 					continue;
 				}
 				throw wrapped;

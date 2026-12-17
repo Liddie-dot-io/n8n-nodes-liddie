@@ -1,5 +1,7 @@
 import type { INodeProperties } from 'n8n-workflow';
 
+import { limitFields } from './common';
+
 export const currencyOperations: INodeProperties[] = [
 	{
 		displayName: 'Operation',
@@ -35,26 +37,6 @@ export const balanceOperations: INodeProperties[] = [
 			},
 		],
 		default: 'getAll',
-	},
-];
-
-const limitFields = (resource: string): INodeProperties[] => [
-	{
-		displayName: 'Return All',
-		name: 'returnAll',
-		type: 'boolean',
-		default: true,
-		displayOptions: { show: { resource: [resource], operation: ['getAll'] } },
-		description: 'Whether to return all results or only up to a given limit',
-	},
-	{
-		displayName: 'Limit',
-		name: 'limit',
-		type: 'number',
-		typeOptions: { minValue: 1 },
-		default: 50,
-		displayOptions: { show: { resource: [resource], operation: ['getAll'], returnAll: [false] } },
-		description: 'Max number of results to return',
 	},
 ];
 

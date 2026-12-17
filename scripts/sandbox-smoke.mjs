@@ -88,13 +88,18 @@ const node = {
 };
 const executionId = `smoke-${Date.now()}`;
 
+// Each call stands for a different node of a workflow (n8n gives every node its own ID), so
+// default idempotency keys differ between calls, as they would in a real workflow.
+let nodeCounter = 0;
 const runNode = async (params) => {
+	nodeCounter += 1;
+	const callNode = { ...node, id: `smoke-node-${nodeCounter}` };
 	const ctx = {
 		getInputData: () => [{ json: {} }],
 		getNodeParameter: (name, _index, fallback) =>
 			Object.hasOwn(params, name) ? params[name] : fallback,
 		getCredentials: async () => credentials,
-		getNode: () => node,
+		getNode: () => callNode,
 		getExecutionId: () => executionId,
 		getWorkflowDataProxy: () => ({ $runIndex: 0 }),
 		getTimezone: () => 'UTC',
@@ -125,18 +130,22 @@ try {
 		`${currencies.length} currencies`,
 	);
 
-	// 2. Create a 40 USD LTC payment
-	const [created] = await runNode({
+	// 2. Create a 40 USD LTC payment, with the order ID as the idempotency key: the node reads
+	// the payment back and checks it belongs to this order.
+	const orderId = `n8n-smoke-${Date.now()}`;
+	const createParams = {
 		resource: 'payment',
 		operation: 'create',
 		amount: '40',
 		currency: 'LTC',
 		additionalFields: {
-			merchantOrderId: `n8n-smoke-${Date.now()}`,
+			merchantOrderId: orderId,
+			idempotencyKey: orderId,
 			metadata: '{"source":"n8n-smoke"}',
 		},
-	});
-	const paymentId = created.paymentId;
+	};
+	const [created] = await runNode(createParams);
+	const paymentId = created.id;
 	check(
 		'Payment > Create returns a payment id',
 		/^[0-9a-f]{24}$/i.test(paymentId ?? ''),
@@ -152,12 +161,83 @@ try {
 		`${created.currency} ${created.status}`,
 	);
 
-	// 3. Read it back
+	// 2b. The same key again returns the same payment; reused for another order it is refused.
+	const [again] = await runNode(createParams);
+	check('Payment > Create with the same key returns the same payment', again.id === paymentId);
+	let reuseError = '';
+	try {
+		await runNode({
+			...createParams,
+			amount: '41',
+			additionalFields: { ...createParams.additionalFields, merchantOrderId: `${orderId}-other` },
+		});
+	} catch (error) {
+		reuseError = String(error?.message ?? error);
+	}
+	check(
+		'Payment > Create refuses a key reused for another order',
+		/already belongs to another payment/.test(reuseError),
+		reuseError,
+	);
+
+	// 2c. Without a coin, the payer chooses; the answer must not be mistaken for a replay.
+	const [open] = await runNode({
+		resource: 'payment',
+		operation: 'create',
+		amount: '30',
+		currency: '',
+		additionalFields: {},
+	});
+	check(
+		'Payment > Create without a coin waits for the payer',
+		open.status === 'AWAITING_CURRENCY' && open.amount === '30',
+		`${open.status} ${open.amount}`,
+	);
+	const [cancelled] = await runNode({
+		resource: 'payment',
+		operation: 'cancel',
+		paymentId: open.id,
+	});
+	check('Payment > Cancel cancels the waiting payment', cancelled.success === true);
+
+	// 2d. Below the minimum, the API's message and code are shown.
+	let minimumError = '';
+	try {
+		await runNode({
+			resource: 'payment',
+			operation: 'create',
+			amount: '1',
+			currency: 'BTC',
+			additionalFields: {},
+		});
+	} catch (error) {
+		minimumError = `${error?.message ?? error} | ${error?.description ?? ''}`;
+	}
+	check(
+		'Payment > Create below the minimum is refused',
+		/minimum/i.test(minimumError),
+		minimumError,
+	);
+
+	// 3. Read it back, simplified and in full
 	const [fetched] = await runNode({ resource: 'payment', operation: 'get', paymentId });
 	check(
-		'Payment > Get reads the same payment',
-		fetched._id === paymentId && fetched.fiatAmount === 40,
-		`status ${fetched.status}, fiat ${fetched.fiatAmount} ${fetched.fiatCurrency}`,
+		'Payment > Get (simplified) reads the same payment with exact strings',
+		fetched.id === paymentId &&
+			fetched.fiatAmount === '40' &&
+			typeof fetched.amount === 'string' &&
+			fetched.merchantOrderId === orderId,
+		`status ${fetched.status}, amount ${fetched.amount}, fiat ${fetched.fiatAmount} ${fetched.fiatCurrency}`,
+	);
+	const [full] = await runNode({
+		resource: 'payment',
+		operation: 'get',
+		paymentId,
+		simplify: false,
+	});
+	check(
+		'Payment > Get (full) returns the whole payment',
+		full._id === paymentId && full.fiatAmount === 40 && typeof full.amountExact === 'string',
 	);
 
 	// 4. List with a filter

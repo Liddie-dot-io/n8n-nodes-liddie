@@ -10,13 +10,20 @@ import { NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 import { resolveEnvironment, type LiddieEnvironment } from '../Liddie/shared/environment';
 import { CREDENTIAL_NAME } from '../Liddie/shared/transport';
-import { WEBHOOK_EVENTS, verifyWebhook } from '../Liddie/shared/webhook';
+import { errorMessage } from '../Liddie/shared/util';
+import { WEBHOOK_EVENT_LABELS, verifyWebhook } from '../Liddie/shared/webhook';
 
 const eventOptions = [
-	{ name: 'All Events', value: '*', description: 'Every payment event' },
-	...WEBHOOK_EVENTS.map((event) => ({
-		name: event,
+	{
+		name: 'All Events',
+		value: '*',
+		description:
+			'Every payment event, including payment.confirmed and payment.failed, which Liddie reserves but does not send yet',
+	},
+	...Object.entries(WEBHOOK_EVENT_LABELS).map(([event, label]) => ({
+		name: label,
 		value: event,
+		description: `Liddie sends ${event}`,
 	})),
 ];
 
@@ -111,7 +118,7 @@ export class LiddieTrigger implements INodeType {
 				try {
 					resolveEnvironment(credentials);
 				} catch (error) {
-					throw new NodeOperationError(this.getNode(), (error as Error).message);
+					throw new NodeOperationError(this.getNode(), errorMessage(error));
 				}
 				if (
 					typeof credentials.webhookSecret !== 'string' ||
@@ -160,9 +167,7 @@ export class LiddieTrigger implements INodeType {
 			env = resolveEnvironment(credentials);
 		} catch (error) {
 			// Without a known environment the sandbox guard below cannot run: fail closed.
-			this.logger.warn(
-				`Liddie webhook rejected: credential check failed: ${(error as Error).message}`,
-			);
+			this.logger.warn(`Liddie webhook rejected: invalid credential: ${errorMessage(error)}`);
 			return reject(this);
 		}
 		// A sandbox delivery (livemode false) is test data: never start a production workflow on it.
@@ -173,7 +178,8 @@ export class LiddieTrigger implements INodeType {
 			return { webhookResponse: { ok: true, ignored: 'sandbox delivery' } };
 		}
 
-		const events = this.getNodeParameter('events', []) as string[];
+		const eventsParameter = this.getNodeParameter('events', []);
+		const events = Array.isArray(eventsParameter) ? eventsParameter : [];
 		if (!events.includes('*') && !events.includes(verified.event)) {
 			return { webhookResponse: { ok: true, ignored: verified.event } };
 		}
@@ -183,8 +189,10 @@ export class LiddieTrigger implements INodeType {
 			paymentId: verified.paymentId,
 			dedupeKey: verified.dedupeKey,
 			deliveryId: verified.deliveryId,
-			livemode: verified.payload.livemode !== false,
-			payload: verified.payload as IDataObject,
+			// Production deliveries carry no livemode field; sandbox ones carry livemode: false.
+			// The credential environment decides, so a sandbox credential never reports live.
+			livemode: env.name === 'production' && verified.payload.livemode !== false,
+			payload: verified.payload,
 		};
 		return { workflowData: [this.helpers.returnJsonArray([output])] };
 	}

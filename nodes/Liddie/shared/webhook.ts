@@ -1,18 +1,28 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
+import type { IDataObject } from 'n8n-workflow';
+
+import { isPlainObject } from './util';
+
 /** Signatures older or newer than this many seconds are rejected (replay window). */
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
 
-/** Events Liddie emits on the merchant webhook today. */
-export const WEBHOOK_EVENTS = [
-	'payment.confirming',
-	'payment.partially_paid',
-	'payment.finished',
-	'payment.expired',
-	'payment.cancelled',
-	'payment.cross_chain_processed',
-	'payment.repeat_deposit_processed',
-] as const;
+/**
+ * Events Liddie emits on the merchant webhook today, with the label shown in n8n. The API
+ * also reserves payment.confirmed and payment.failed, which are not emitted yet; "All
+ * Events" lets them through should they ever be.
+ */
+export const WEBHOOK_EVENT_LABELS = {
+	'payment.confirming': 'Payment Confirming',
+	'payment.partially_paid': 'Payment Partially Paid',
+	'payment.finished': 'Payment Finished',
+	'payment.expired': 'Payment Expired',
+	'payment.cancelled': 'Payment Cancelled',
+	'payment.cross_chain_processed': 'Payment Cross-Chain Processed',
+	'payment.repeat_deposit_processed': 'Payment Repeat Deposit Processed',
+} as const;
+
+export const WEBHOOK_EVENTS: readonly string[] = Object.keys(WEBHOOK_EVENT_LABELS);
 
 const SIGNATURE_RE = /^[0-9a-f]{64}$/i;
 const TIMESTAMP_RE = /^\d{1,12}$/;
@@ -26,7 +36,7 @@ export type WebhookVerification =
 			paymentId: string;
 			deliveryId: string;
 			dedupeKey: string;
-			payload: Record<string, unknown>;
+			payload: IDataObject;
 	  }
 	| { ok: false; reason: string };
 
@@ -41,8 +51,8 @@ export interface VerifyWebhookInput {
 /** Case-insensitive header reader over a plain object; the first value of a repeated header wins. */
 const headerReader = (headers: unknown): ((name: string) => string | undefined) => {
 	const map = new Map<string, string>();
-	if (headers !== null && typeof headers === 'object') {
-		for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+	if (isPlainObject(headers)) {
+		for (const [key, value] of Object.entries(headers)) {
 			const first: unknown = Array.isArray(value) ? value[0] : value;
 			const lower = key.toLowerCase();
 			if (typeof first === 'string' && !map.has(lower)) map.set(lower, first);
@@ -50,9 +60,6 @@ const headerReader = (headers: unknown): ((name: string) => string | undefined) 
 	}
 	return (name) => map.get(name);
 };
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /**
  * Verify a Liddie merchant webhook, exactly as the official SDK does.

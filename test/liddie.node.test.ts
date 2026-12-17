@@ -40,6 +40,16 @@ const runError = async (
 	throw new Error('expected the node to fail');
 };
 
+const paymentDetail = (overrides: IDataObject = {}): IDataObject => ({
+	_id: PAYMENT_ID,
+	status: 'WAITING',
+	currency: 'LTC',
+	fiatAmount: 40,
+	fiatCurrency: 'USD',
+	invoiceUrl: '/i/slug1',
+	...overrides,
+});
+
 const createParams = (additionalFields: IDataObject = {}): IDataObject => ({
 	resource: 'payment',
 	operation: 'create',
@@ -63,9 +73,16 @@ describe('Liddie node: requests', () => {
 		expect(request.allowedDomains).toBe('sandbox.liddie.io');
 		expect(JSON.stringify(request)).not.toContain(SANDBOX_KEY);
 		expect(request.headers?.['Idempotency-Key']).toMatch(/^n8n-[0-9a-f]{64}$/);
-		expect(output[0].json).toMatchObject({
-			paymentId: PAYMENT_ID,
+		expect(output[0].json).toEqual({
+			id: PAYMENT_ID,
+			status: 'WAITING',
+			currency: 'LTC',
+			amount: '0.5',
+			depositAddress: 'ltc1qexample',
 			checkoutUrl: 'https://sandbox.liddie.io/i/slug1',
+			merchantOrderId: 'order-7',
+			expiresAt: null,
+			idempotencyKey: request.headers?.['Idempotency-Key'],
 		});
 		expect(output[0].pairedItem).toEqual({ item: 0 });
 	});
@@ -132,8 +149,9 @@ describe('Liddie node: requests', () => {
 			[{ statusCode: 200, body: { items: [], total: 0 } }],
 			{ timezone: 'Europe/Madrid' },
 		);
+		// A bare date is that whole day in the workflow time zone; an offset passes through.
 		expect(passthrough.requests[0].qs).toMatchObject({
-			from: '2026-07-01',
+			from: '2026-06-30T22:00:00.000Z',
 			to: '2026-12-01T09:30:00+02:00',
 		});
 	});
@@ -141,8 +159,14 @@ describe('Liddie node: requests', () => {
 	it('should send the idempotency key the user gives', async () => {
 		const { requests } = await run(createParams({ idempotencyKey: 'order-1042' }), [
 			{ statusCode: 201, body: createdPayment },
+			{ statusCode: 200, body: paymentDetail() },
 		]);
 		expect(requests[0].headers?.['Idempotency-Key']).toBe('order-1042');
+		// An explicit key is checked by reading the payment back.
+		expect(requests[1]).toMatchObject({
+			method: 'GET',
+			url: `https://sandbox.liddie.io/api/v1/payments/${PAYMENT_ID}`,
+		});
 	});
 
 	it('should get, cancel and list currencies and balances with the documented paths', async () => {
@@ -395,19 +419,25 @@ describe('Liddie node: errors', () => {
 				code: 'ECONNREFUSED',
 			},
 		);
-		const { error } = await runError(createParams(), [{ throws: transportError }]);
+		const balances = { resource: 'balance', operation: 'getAll', returnAll: true };
+		const { error } = await runError(balances, [{ throws: transportError }]);
 		expect(error).toBeInstanceOf(NodeApiError);
-		// n8n may replace the message with its own wording for known network codes.
-		expect(error.message).toMatch(/Request to Liddie failed|refused the connection/);
+		expect(error.message).toBe('Could not reach Liddie');
+		expect((error as NodeApiError).description).toMatch(/ECONNREFUSED/);
 		expect(error.message).not.toContain('Bearer');
 		expect(JSON.stringify(error)).not.toContain(SANDBOX_KEY);
 		expect(String((error as NodeApiError).description)).not.toContain(SANDBOX_KEY);
 
-		const timeout = await runError(createParams(), [
-			{ throws: new Error(`timeout ${SANDBOX_KEY}`) },
-		]);
-		expect(timeout.error.message).toBe('Request to Liddie failed: Error');
+		const timeout = await runError(balances, [{ throws: new Error(`timeout ${SANDBOX_KEY}`) }]);
+		expect(timeout.error.message).toBe('Could not reach Liddie');
 		expect(JSON.stringify(timeout.error)).not.toContain(SANDBOX_KEY);
+
+		// A code or name carrying the key is dropped, not shown.
+		const codeLeak = await runError(balances, [
+			{ throws: Object.assign(new Error('x'), { code: `E_${SANDBOX_KEY}`, name: SANDBOX_KEY }) },
+		]);
+		expect(JSON.stringify(codeLeak.error)).not.toContain(SANDBOX_KEY);
+		expect(String((codeLeak.error as NodeApiError).description)).not.toContain('lid_');
 	});
 
 	it('should treat non-JSON and wrong-shape 2xx answers as errors, not data', async () => {
@@ -426,8 +456,9 @@ describe('Liddie node: errors', () => {
 			);
 			expect(error.message, JSON.stringify(body)).toMatch(/Unexpected/);
 		}
+		// A state-changing request answered with a wrong shape may still have committed.
 		const created = await runError(createParams(), [{ statusCode: 201, body: { paymentId: 42 } }]);
-		expect(created.error.message).toMatch(/Unexpected/);
+		expect(created.error.message).toMatch(/may have been created/);
 		const currencies = await runError(
 			{ resource: 'currency', operation: 'getAll', returnAll: true },
 			[{ statusCode: 200, body: [{ name: 'no ticker' }] }],
@@ -448,12 +479,12 @@ describe('Liddie node: errors', () => {
 			},
 			[{ statusCode: 200, body: { ok: true, data: {} } }],
 		);
-		expect(refundCreate.error.message).toMatch(/Unexpected/);
+		expect(refundCreate.error.message).toMatch(/may have been created/);
 		const cancel = await runError(
 			{ resource: 'payment', operation: 'cancel', paymentId: PAYMENT_ID },
 			[{ statusCode: 200, body: { success: 'yes' } }],
 		);
-		expect(cancel.error.message).toMatch(/Unexpected/);
+		expect(cancel.error.message).toMatch(/may have been cancelled/);
 	});
 
 	it('should report each failing item and continue when Continue On Fail is set', async () => {
@@ -463,7 +494,7 @@ describe('Liddie node: errors', () => {
 			{ continueOnFail: true },
 		);
 		expect(output).toHaveLength(2);
-		expect(output[0].json.paymentId).toBe(PAYMENT_ID);
+		expect(output[0].json.id).toBe(PAYMENT_ID);
 		expect(output[1].json.error).toMatch(/Amount/);
 		expect(output[1].pairedItem).toEqual({ item: 1 });
 	});

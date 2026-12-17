@@ -48,6 +48,7 @@ export const executeHarness = (options: {
 	executionId?: string;
 	runIndex?: number;
 	timezone?: string;
+	node?: INode;
 }): Harness => {
 	const paramList = Array.isArray(options.params) ? options.params : [options.params];
 	const queue = [...(options.responses ?? [])];
@@ -59,7 +60,7 @@ export const executeHarness = (options: {
 			return Object.prototype.hasOwnProperty.call(params, name) ? params[name] : fallback;
 		},
 		getCredentials: async () => options.creds ?? credentials(),
-		getNode: () => NODE,
+		getNode: () => options.node ?? NODE,
 		getExecutionId: () => options.executionId ?? 'exec-1',
 		getWorkflowDataProxy: () => ({ $runIndex: options.runIndex ?? 0 }),
 		getTimezone: () => options.timezone ?? 'UTC',

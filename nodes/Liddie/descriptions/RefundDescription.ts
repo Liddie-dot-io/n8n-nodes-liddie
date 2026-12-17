@@ -1,5 +1,7 @@
 import type { INodeProperties } from 'n8n-workflow';
 
+import { allowAsAiToolField, limitFields } from './common';
+
 const show = (operation: string[]) => ({ show: { resource: ['refund'], operation } });
 
 export const refundOperations: INodeProperties[] = [
@@ -14,13 +16,13 @@ export const refundOperations: INodeProperties[] = [
 				name: 'Create',
 				value: 'create',
 				description: 'Send part or all of a settled payment back to the payer',
-				action: 'Create a refund',
+				action: 'Create refund',
 			},
 			{
 				name: 'Get',
 				value: 'get',
 				description: 'Get a refund by ID',
-				action: 'Get a refund',
+				action: 'Get refund',
 			},
 			{
 				name: 'Get Many',
@@ -32,7 +34,7 @@ export const refundOperations: INodeProperties[] = [
 				name: 'Get Refundable Amount',
 				value: 'getRefundable',
 				description: 'Get how much of a payment can still be refunded',
-				action: 'Get the refundable amount of a payment',
+				action: 'Get refundable amount of payment',
 			},
 		],
 		default: 'get',
@@ -64,10 +66,10 @@ export const refundFields: INodeProperties[] = [
 		type: 'string',
 		required: true,
 		default: '',
-		placeholder: '0.015',
+		placeholder: 'e.g. 0.015',
 		displayOptions: show(['create']),
 		description:
-			'Amount in the payment currency (crypto), as a decimal string. At most the refundable amount; the network fee is deducted from it.',
+			'Amount in the payment currency (crypto), as a decimal string. At most the refundable amount; the network fee is deducted from it. A number from an expression is refused: use an exact string field such as amountPaidExact.',
 	},
 	{
 		displayName: 'Destination Address',
@@ -79,6 +81,7 @@ export const refundFields: INodeProperties[] = [
 		description:
 			"The payer's address on the payment network. Crypto transfers cannot be reversed: never take this address from untrusted input or from an AI agent without a check.",
 	},
+	allowAsAiToolField('refund', 'create'),
 	{
 		displayName: 'Additional Fields',
 		name: 'additionalFields',
@@ -93,25 +96,9 @@ export const refundFields: INodeProperties[] = [
 				type: 'string',
 				default: '',
 				description:
-					'A retry with the same key returns the original refund instead of paying twice. When empty, a key unique to this execution and item is used.',
+					'A retry with the same key returns the original refund instead of paying twice. Use a value unique to this refund, such as your refund request ID, never one per order: a second refund of the same order with the same key would return the first refund instead. When empty, a key unique to this execution and item is used, and a re-run of the execution gets a new one.',
 			},
 		],
 	},
-	{
-		displayName: 'Return All',
-		name: 'returnAll',
-		type: 'boolean',
-		default: true,
-		displayOptions: show(['getAll']),
-		description: 'Whether to return all results or only up to a given limit',
-	},
-	{
-		displayName: 'Limit',
-		name: 'limit',
-		type: 'number',
-		typeOptions: { minValue: 1 },
-		default: 50,
-		displayOptions: { show: { resource: ['refund'], operation: ['getAll'], returnAll: [false] } },
-		description: 'Max number of results to return',
-	},
+	...limitFields('refund'),
 ];

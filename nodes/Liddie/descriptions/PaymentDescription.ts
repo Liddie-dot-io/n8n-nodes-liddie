@@ -1,5 +1,8 @@
 import type { INodeProperties } from 'n8n-workflow';
 
+import { PAYMENT_STATUS_LABELS } from '../shared/requests';
+import { allowAsAiToolField, limitFields, simplifyField } from './common';
+
 const show = (operation: string[]) => ({ show: { resource: ['payment'], operation } });
 
 export const paymentOperations: INodeProperties[] = [
@@ -14,19 +17,19 @@ export const paymentOperations: INodeProperties[] = [
 				name: 'Cancel',
 				value: 'cancel',
 				description: 'Cancel a payment that has received nothing yet',
-				action: 'Cancel a payment',
+				action: 'Cancel payment',
 			},
 			{
 				name: 'Create',
 				value: 'create',
 				description: 'Create a payment and get its hosted checkout link',
-				action: 'Create a payment',
+				action: 'Create payment',
 			},
 			{
 				name: 'Get',
 				value: 'get',
 				description: 'Get a payment by ID',
-				action: 'Get a payment',
+				action: 'Get payment',
 			},
 			{
 				name: 'Get Many',
@@ -38,28 +41,17 @@ export const paymentOperations: INodeProperties[] = [
 				name: 'Simulate (Sandbox)',
 				value: 'simulate',
 				description: 'Simulate a deposit on a sandbox payment',
-				action: 'Simulate a sandbox payment',
+				action: 'Simulate sandbox payment',
 			},
 		],
 		default: 'create',
 	},
 ];
 
-const statusOptions = [
-	'AWAITING_CURRENCY',
-	'WAITING',
-	'CONFIRMING',
-	'CONFIRMED',
-	'PARTIALLY_PAID',
-	'SENDING',
-	'SWEEP_QUEUED',
-	'SWEEPING',
-	'SWEPT',
-	'FINISHED',
-	'FAILED',
-	'EXPIRED',
-	'CANCELLED',
-].map((status) => ({ name: status, value: status }));
+const statusOptions = Object.entries(PAYMENT_STATUS_LABELS).map(([value, name]) => ({
+	name,
+	value,
+}));
 
 export const paymentFields: INodeProperties[] = [
 	// create
@@ -69,7 +61,7 @@ export const paymentFields: INodeProperties[] = [
 		type: 'string',
 		required: true,
 		default: '',
-		placeholder: '49.90',
+		placeholder: 'e.g. 49.90',
 		displayOptions: show(['create']),
 		description:
 			'Price in your display currency (USD or EUR), as a plain decimal with up to 8 decimals. This is a fiat amount, not a crypto amount.',
@@ -132,14 +124,14 @@ export const paymentFields: INodeProperties[] = [
 				type: 'string',
 				default: '',
 				description:
-					'Retries with the same key return the same payment instead of creating a second one. Use your order ID. When empty, a key unique to this execution and item is used.',
+					'Retries with the same key return the same payment instead of creating a second one. Use a value unique to this order, such as its order ID, so a re-run of the execution cannot create a second payment. When empty, a key unique to this execution and item is used, and a re-run gets a new one. A key reused for a different order is detected and refused.',
 			},
 			{
 				displayName: 'Invoice Callback URL',
 				name: 'invoiceCallbackUrl',
 				type: 'string',
 				default: '',
-				placeholder: 'https://shop.example.com/thank-you',
+				placeholder: 'e.g. https://shop.example.com/thank-you',
 				description:
 					'Where the hosted checkout sends the payer after a final status (HTTPS in production)',
 			},
@@ -148,7 +140,7 @@ export const paymentFields: INodeProperties[] = [
 				name: 'invoiceCancelUrl',
 				type: 'string',
 				default: '',
-				placeholder: 'https://shop.example.com/cart',
+				placeholder: 'e.g. https://shop.example.com/cart',
 				description: 'Where the payer goes after an expired, failed or cancelled payment',
 			},
 			{
@@ -182,10 +174,12 @@ export const paymentFields: INodeProperties[] = [
 		type: 'string',
 		required: true,
 		default: '',
-		placeholder: '6a0000000000000000000001',
+		placeholder: 'e.g. 6a0000000000000000000001',
 		displayOptions: show(['get', 'cancel', 'simulate']),
 		description: 'The 24-character payment ID returned when the payment was created',
 	},
+	simplifyField('payment', ['create', 'get']),
+	allowAsAiToolField('payment', 'cancel'),
 	// simulate
 	{
 		displayName: 'Scenario',
@@ -228,7 +222,7 @@ export const paymentFields: INodeProperties[] = [
 				name: 'amount',
 				type: 'string',
 				default: '',
-				placeholder: '0.015',
+				placeholder: 'e.g. 0.015',
 				description:
 					'Crypto amount to deposit, as a decimal string. Only for the Partial, Underpaid and Overpaid scenarios.',
 			},
@@ -249,23 +243,7 @@ export const paymentFields: INodeProperties[] = [
 		],
 	},
 	// getAll
-	{
-		displayName: 'Return All',
-		name: 'returnAll',
-		type: 'boolean',
-		default: false,
-		displayOptions: show(['getAll']),
-		description: 'Whether to return all results or only up to a given limit',
-	},
-	{
-		displayName: 'Limit',
-		name: 'limit',
-		type: 'number',
-		typeOptions: { minValue: 1, maxValue: 10000 },
-		default: 50,
-		displayOptions: { show: { resource: ['payment'], operation: ['getAll'], returnAll: [false] } },
-		description: 'Max number of results to return',
-	},
+	...limitFields('payment'),
 	{
 		displayName: 'Filters',
 		name: 'filters',
@@ -279,21 +257,23 @@ export const paymentFields: INodeProperties[] = [
 				name: 'from',
 				type: 'dateTime',
 				default: '',
-				description: 'Only payments created at or after this time, in the workflow time zone',
+				description:
+					'Only payments created at or after this time, in the workflow time zone. A date without a time means the start of that day.',
 			},
 			{
 				displayName: 'Created Before',
 				name: 'to',
 				type: 'dateTime',
 				default: '',
-				description: 'Only payments created at or before this time, in the workflow time zone',
+				description:
+					'Only payments created at or before this time, in the workflow time zone. A date without a time means the end of that day.',
 			},
 			{
 				displayName: 'Currency',
 				name: 'currency',
 				type: 'string',
 				default: '',
-				placeholder: 'LTC',
+				placeholder: 'e.g. LTC',
 				description: 'Only payments in this coin',
 			},
 			{

@@ -6,6 +6,10 @@ import type {
 	INodeProperties,
 } from 'n8n-workflow';
 
+/** Must match ENVIRONMENTS and API_KEY_BODY_RE in nodes/Liddie/shared/environment.ts. */
+export const TEST_BASE_URL_EXPRESSION =
+	'$credentials.environment === "production" && /^lid_live_[A-Za-z0-9_-]{8,256}$/.test($credentials.apiKey) ? "https://api.liddie.io" : $credentials.environment === "sandbox" && /^lid_test_[A-Za-z0-9_-]{8,256}$/.test($credentials.apiKey) ? "https://sandbox.liddie.io" : "https://api-key-does-not-match-environment.invalid"';
+
 export class LiddieApi implements ICredentialType {
 	name = 'liddieApi';
 
@@ -42,7 +46,7 @@ export class LiddieApi implements ICredentialType {
 			typeOptions: { password: true },
 			required: true,
 			default: '',
-			placeholder: 'lid_test_...',
+			placeholder: 'e.g. lid_test_...',
 			description:
 				'Secret API key from the Liddie dashboard (API Keys). It must belong to the selected environment.',
 		},
@@ -66,10 +70,21 @@ export class LiddieApi implements ICredentialType {
 		},
 	};
 
+	// Only the Liddie nodes may read this credential. n8n rebuilds this list when it loads the
+	// package (from the nodes that declare the credential) and adds the AI tool variant of the
+	// Liddie node; restrictToSupportedNodes makes it refuse every other node, so the HTTP
+	// Request node cannot use the credential to send the key elsewhere.
+	supportedNodes = ['@liddie/n8n-nodes-liddie.liddie', '@liddie/n8n-nodes-liddie.liddieTrigger'];
+
+	restrictToSupportedNodes = true as const;
+
+	// The test applies the same check as the nodes (resolveEnvironment): a key whose prefix
+	// or shape does not match the environment is never sent to a Liddie host. Such a key is
+	// pointed at a reserved ".invalid" name (RFC 6761), which never resolves, so the test
+	// stops at name resolution with that name in the error, and nothing is transmitted.
 	test: ICredentialTestRequest = {
 		request: {
-			baseURL:
-				'={{$credentials.environment === "production" ? "https://api.liddie.io" : "https://sandbox.liddie.io"}}',
+			baseURL: `={{ ${TEST_BASE_URL_EXPRESSION} }}`,
 			url: '/api/v1/currencies',
 			method: 'GET',
 		},

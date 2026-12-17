@@ -1,3 +1,5 @@
+import { isPlainObject } from './util';
+
 /**
  * Pure request builders for the Liddie merchant API. They validate input before anything is
  * sent and never perform arithmetic on money: amounts stay decimal strings, except the fiat
@@ -22,21 +24,26 @@ export class LiddieInputError extends Error {
 	}
 }
 
-export const PAYMENT_STATUSES = [
-	'AWAITING_CURRENCY',
-	'WAITING',
-	'CONFIRMING',
-	'CONFIRMED',
-	'PARTIALLY_PAID',
-	'SENDING',
-	'SWEEP_QUEUED',
-	'SWEEPING',
-	'SWEPT',
-	'FINISHED',
-	'FAILED',
-	'EXPIRED',
-	'CANCELLED',
-] as const;
+/** The payment statuses, in lifecycle order, with the label shown in n8n. */
+export const PAYMENT_STATUS_LABELS = {
+	AWAITING_CURRENCY: 'Awaiting Currency',
+	WAITING: 'Waiting',
+	CONFIRMING: 'Confirming',
+	CONFIRMED: 'Confirmed',
+	PARTIALLY_PAID: 'Partially Paid',
+	SENDING: 'Sending',
+	SWEEP_QUEUED: 'Sweep Queued',
+	SWEEPING: 'Sweeping',
+	SWEPT: 'Swept',
+	FINISHED: 'Finished',
+	FAILED: 'Failed',
+	EXPIRED: 'Expired',
+	CANCELLED: 'Cancelled',
+} as const;
+
+export type PaymentStatus = keyof typeof PAYMENT_STATUS_LABELS;
+
+export const PAYMENT_STATUSES: readonly string[] = Object.keys(PAYMENT_STATUS_LABELS);
 
 export const SIMULATION_SCENARIOS = [
 	'paid',
@@ -55,6 +62,27 @@ export const MAX_PAGE_SIZE = 100;
 /** The API counts and offsets payments up to this many rows; deeper pages repeat the last one. */
 export const MAX_LISTABLE_PAYMENTS = 10_000;
 
+/**
+ * Check a "Limit" value, which an expression can make anything. A fraction, NaN, zero or a
+ * value above the maximum is an error rather than a silently rounded or capped limit.
+ */
+export const assertLimit = (value: unknown, max: number): number => {
+	if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
+		throw new LiddieInputError(
+			`Limit must be a whole number from 1 to ${max.toLocaleString('en-US')}, or turn on Return All`,
+		);
+	}
+	return value;
+};
+
+/** Canonical form of a plain decimal string ("10.50" and "10.5" compare equal). */
+export const canonicalDecimal = (value: string): string => {
+	const [integer = '', fraction = ''] = value.trim().split('.');
+	const int = integer.replace(/^0+(?=\d)/, '');
+	const frac = fraction.replace(/0+$/, '');
+	return frac === '' ? int : `${int}.${frac}`;
+};
+
 const OBJECT_ID_RE = /^[0-9a-f]{24}$/i;
 const FIAT_AMOUNT_RE = /^\d{1,12}(\.\d{1,8})?$/;
 const CRYPTO_AMOUNT_RE = /^\d{1,30}(\.\d{1,30})?$/;
@@ -69,9 +97,6 @@ const MAX_URL_LENGTH = 2048;
 const MAX_METADATA_BYTES = 8192;
 const MIN_EXPIRES_IN = 60;
 const MAX_EXPIRES_IN = 172_800;
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export const assertObjectId = (value: unknown, label: string): string => {
 	const id = typeof value === 'string' ? value.trim() : value;
@@ -108,6 +133,13 @@ export const parseFiatAmount = (amount: unknown): number => {
 
 /** Validate a crypto amount (refunds) and keep it as a decimal string. */
 export const parseCryptoAmount = (amount: unknown): string => {
+	if (typeof amount === 'number' || typeof amount === 'bigint') {
+		// A JSON number may already have lost digits (0.1 + 0.2, or 18-decimal tokens), and a
+		// refund must send exactly the amount meant: only a decimal string is accepted.
+		throw new LiddieInputError(
+			'Amount must be a decimal string, not a number. Use the exact string field of the payment (for example amountPaidExact or netAmountExact from Payment > Get) or a quoted value such as "0.015".',
+		);
+	}
 	const decimal = typeof amount === 'string' ? amount.trim() : amount;
 	if (typeof decimal !== 'string' || !CRYPTO_AMOUNT_RE.test(decimal) || !/[1-9]/.test(decimal)) {
 		throw new LiddieInputError(
@@ -126,6 +158,29 @@ export const assertIdempotencyKey = (value: unknown): string => {
 	return value;
 };
 
+/**
+ * Read an optional idempotency key given by the user. Empty means "use the default key".
+ * A number from an expression (a refund request ID such as 1042) is converted to its
+ * decimal text; anything else that is not text is refused, never silently replaced.
+ */
+export const optionalIdempotencyKey = (value: unknown): string | undefined => {
+	if (value === undefined || value === null || value === '') return undefined;
+	if (typeof value === 'string') return assertIdempotencyKey(value);
+	if (typeof value === 'bigint') return assertIdempotencyKey(value.toString());
+	if (typeof value === 'number' && Number.isFinite(value)) {
+		if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
+			// Above 2^53 distinct IDs collapse into the same number, and so into the same key.
+			throw new LiddieInputError(
+				'Idempotency key is a number too large to be exact. Pass it as text (for example {{ String($json.id) }}).',
+			);
+		}
+		return assertIdempotencyKey(String(value));
+	}
+	throw new LiddieInputError(
+		`Idempotency key must be text or a number, not ${Array.isArray(value) ? 'an array' : typeof value}`,
+	);
+};
+
 /** Run a parser and return undefined when it throws (the caller reports the error). */
 const tryParse = <T>(parse: () => T): T | undefined => {
 	try {
@@ -137,11 +192,16 @@ const tryParse = <T>(parse: () => T): T | undefined => {
 
 const optionalString = (value: unknown, label: string, maxLength: number): string | undefined => {
 	if (value === undefined || value === null || value === '') return undefined;
-	if (typeof value !== 'string') throw new LiddieInputError(`${label} must be text`);
-	if (value.length > maxLength) {
+	let text: string;
+	if (typeof value === 'string') text = value;
+	// Expressions such as {{ $json.orderId }} often yield a number: use its decimal text.
+	else if (typeof value === 'number' && Number.isFinite(value)) text = String(value);
+	else if (typeof value === 'bigint') text = value.toString();
+	else throw new LiddieInputError(`${label} must be text`);
+	if (text.length > maxLength) {
 		throw new LiddieInputError(`${label} must be at most ${maxLength} characters`);
 	}
-	return value;
+	return text;
 };
 
 const optionalHttpUrl = (value: unknown, label: string): string | undefined => {
@@ -294,10 +354,7 @@ export const buildListPayments = (
 	}
 	const qs: Record<string, string | number> = { page, limit };
 	if (filters.status !== undefined && filters.status !== '') {
-		if (
-			typeof filters.status !== 'string' ||
-			!(PAYMENT_STATUSES as readonly string[]).includes(filters.status)
-		) {
+		if (typeof filters.status !== 'string' || !PAYMENT_STATUSES.includes(filters.status)) {
 			throw new LiddieInputError('Status is not a Liddie payment status');
 		}
 		qs.status = filters.status;

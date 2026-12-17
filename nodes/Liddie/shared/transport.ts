@@ -1,5 +1,4 @@
 import type {
-	IDataObject,
 	IExecuteFunctions,
 	IHookFunctions,
 	IHttpRequestOptions,
@@ -7,10 +6,11 @@ import type {
 	IWebhookFunctions,
 	JsonObject,
 } from 'n8n-workflow';
-import { NodeApiError } from 'n8n-workflow';
+import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 
 import { resolveEnvironment, type LiddieEnvironment } from './environment';
 import type { LiddieRequest } from './requests';
+import { isPlainObject } from './util';
 
 export const CREDENTIAL_NAME = 'liddieApi';
 export const REQUEST_TIMEOUT_MS = 15_000;
@@ -26,15 +26,42 @@ export interface LiddieApiErrorDetails {
 	httpCode: string;
 }
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
+/**
+ * What to tell the user when a request that changes state (create a payment or a refund,
+ * cancel a payment) ends without a definite answer: a timeout, a network error, a 5xx or
+ * a 2xx of the wrong shape. The server may have committed it, so a blind retry with a new
+ * idempotency key could pay or charge twice.
+ */
+export interface AmbiguousOutcome {
+	/** Short sentence for the error message, e.g. "The payment may have been created". */
+	summary: string;
+	/** How to check and how to retry safely, including the Idempotency-Key that was used. */
+	advice: string;
+}
 
 const MAX_MESSAGE_LENGTH = 300;
+const SAFE_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
-const clean = (text: string): string =>
-	// Control characters and over-long server text are not shown to the user.
-	// eslint-disable-next-line no-control-regex
-	text.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, MAX_MESSAGE_LENGTH);
+/** Remove a secret from text that will be shown to the user, should a server ever echo it. */
+export const redact = (text: string | undefined, secret: string): string | undefined =>
+	text === undefined || secret.length < 8 ? text : text.split(secret).join('[redacted]');
+
+/**
+ * Make server or transport text safe to show: the secret is removed FIRST (truncating first
+ * could cut the key in half and leave a prefix that no longer matches), then control
+ * characters, then the length is capped.
+ */
+export const clean = (text: string, secret: string): string =>
+	(redact(text, secret) ?? text)
+		// eslint-disable-next-line no-control-regex
+		.replace(/[\u0000-\u001f\u007f]+/g, ' ')
+		.slice(0, MAX_MESSAGE_LENGTH);
+
+/** An identifier-like code (ECONNRESET, AbortError), or undefined for anything else. */
+const safeCode = (value: unknown, secret: string): string | undefined => {
+	if (typeof value !== 'string' || !SAFE_CODE_RE.test(value)) return undefined;
+	return redact(value, secret) === value ? value : undefined;
+};
 
 const HINTS: Record<number, string> = {
 	401: 'Check the API key in the Liddie credential and that it belongs to the selected environment (lid_test_ keys for Sandbox, lid_live_ keys for Production).',
@@ -51,34 +78,33 @@ export const describeApiError = (
 	status: number,
 	body: unknown,
 	request?: Pick<LiddieRequest, 'method' | 'path'>,
+	secret = '',
 ): LiddieApiErrorDetails => {
 	const httpCode = String(status);
 	const error = isPlainObject(body) ? body.error : undefined;
 	let message = `Liddie API answered HTTP ${status}`;
 	let code: string | undefined;
 	if (isPlainObject(error)) {
-		if (typeof error.message === 'string' && error.message !== '') message = clean(error.message);
-		if (typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code)) code = error.code;
+		if (typeof error.message === 'string' && error.message !== '') {
+			message = clean(error.message, secret);
+		}
+		if (typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code)) {
+			code = redact(error.code, secret) === error.code ? error.code : undefined;
+		}
 	} else if (typeof error === 'string' && error !== '') {
-		message = clean(error);
+		message = clean(error, secret);
 	}
 	let description = HINTS[status];
-	if (
-		status === 400 &&
-		request?.method === 'POST' &&
-		request.path === '/api/v1/payments' &&
-		code === undefined
-	) {
+	const isPaymentCreate = request?.method === 'POST' && request.path === '/api/v1/payments';
+	if (status === 400 && isPaymentCreate && code === 'AMOUNT_BELOW_MINIMUM') {
+		description = 'Use a larger amount or another coin. The message above gives the minimum.';
+	} else if (status === 400 && isPaymentCreate && code === undefined) {
 		description =
 			'Common causes: the amount is below the minimum for the selected currency (use a larger amount or another coin), the currency is not enabled for your account, or a callback URL is not allowed.';
 	}
 	if (status >= 500) description = 'Liddie could not complete the request. Retry later.';
 	return { message, description, code, httpCode };
 };
-
-/** Remove a secret from text that will be shown to the user, should a server ever echo it. */
-export const redact = (text: string | undefined, secret: string): string | undefined =>
-	text === undefined || secret.length < 8 ? text : text.split(secret).join('[redacted]');
 
 /** Read the credential, check it, and return the environment it points at. */
 export const getEnvironment = async (
@@ -89,6 +115,20 @@ export const getEnvironment = async (
 	return { env, apiKey: String(credentials.apiKey) };
 };
 
+/** The error for a state-changing request whose outcome is unknown. */
+export const ambiguousOutcomeError = (
+	ctx: LiddieContext,
+	outcome: AmbiguousOutcome,
+	reason: string,
+	itemIndex?: number,
+): NodeOperationError =>
+	// The cause goes in the description: n8n replaces a message that mentions a network
+	// error code (ECONNRESET, ETIMEDOUT) with generic text, which would drop the key.
+	new NodeOperationError(ctx.getNode(), outcome.summary, {
+		description: `${outcome.advice} Cause: ${reason}.`,
+		itemIndex,
+	});
+
 /**
  * Send one request to the Liddie API with the stored credential.
  *
@@ -97,11 +137,14 @@ export const getEnvironment = async (
  * - Every request has a timeout.
  * - Errors become NodeApiError with the API message and code, never the key or the
  *   request headers.
+ * - With `outcome` (a request that changes state), a timeout, network error or 5xx says
+ *   the change may have happened and how to check before retrying.
  */
 export async function liddieApiRequest(
 	this: LiddieContext,
 	request: LiddieRequest,
 	itemIndex?: number,
+	outcome?: AmbiguousOutcome,
 ): Promise<unknown> {
 	const { env, apiKey } = await getEnvironment(this);
 	const url = new URL(request.path, env.apiBase).toString();
@@ -117,8 +160,8 @@ export async function liddieApiRequest(
 		allowedDomains: new URL(env.apiBase).hostname,
 		headers: { Accept: 'application/json', ...(request.headers ?? {}) },
 	};
-	if (request.qs !== undefined) options.qs = request.qs as IDataObject;
-	if (request.body !== undefined) options.body = request.body as IDataObject;
+	if (request.qs !== undefined) options.qs = request.qs;
+	if (request.body !== undefined) options.body = request.body;
 
 	let response: unknown;
 	try {
@@ -128,15 +171,21 @@ export async function liddieApiRequest(
 			options,
 		);
 	} catch (error) {
-		// Only the error name and code: transport messages can echo request details.
-		const name = error instanceof Error ? error.name : 'NetworkError';
-		const code =
-			isPlainObject(error) && typeof error.code === 'string' ? ` (${clean(error.code)})` : '';
-		throw new NodeApiError(this.getNode(), { message: 'Request to Liddie failed' } as JsonObject, {
-			message: `Request to Liddie failed: ${clean(name)}${code}`,
-			description: 'Liddie could not be reached. Check the network connection and retry.',
-			itemIndex,
-		});
+		// Only the error name and code, each checked against an identifier pattern and the
+		// key: transport messages can echo request details, headers included.
+		const name = (error instanceof Error ? safeCode(error.name, apiKey) : undefined) ?? 'Error';
+		const code = isPlainObject(error) ? safeCode(error.code, apiKey) : undefined;
+		const reason = `could not reach Liddie: ${name}${code === undefined ? '' : `, ${code}`}`;
+		if (outcome !== undefined) throw ambiguousOutcomeError(this, outcome, reason, itemIndex);
+		throw new NodeApiError(
+			this.getNode(),
+			{ message: 'Could not reach Liddie' },
+			{
+				message: 'Could not reach Liddie',
+				description: `Cause: ${name}${code === undefined ? '' : `, ${code}`}. Check the network connection and retry.`,
+				itemIndex,
+			},
+		);
 	}
 
 	const statusCode =
@@ -152,14 +201,17 @@ export async function liddieApiRequest(
 					description: undefined,
 					code: undefined,
 				}
-			: describeApiError(statusCode, body, request);
-	const message = redact(details.message, apiKey) ?? details.message;
-	const description = redact(details.description, apiKey);
-	const errorResponse: JsonObject = { message, httpCode: details.httpCode };
+			: describeApiError(statusCode, body, request, apiKey);
+	const message =
+		details.code === undefined ? details.message : `${details.message} [${details.code}]`;
+	if (outcome !== undefined && (statusCode === 0 || statusCode === 408 || statusCode >= 500)) {
+		throw ambiguousOutcomeError(this, outcome, `Liddie answered: ${message}`, itemIndex);
+	}
+	const errorResponse: JsonObject = { message: details.message, httpCode: details.httpCode };
 	if (details.code !== undefined) errorResponse.code = details.code;
 	throw new NodeApiError(this.getNode(), errorResponse, {
-		message: details.code === undefined ? message : `${message} [${details.code}]`,
-		description,
+		message,
+		description: details.description,
 		httpCode: details.httpCode,
 		itemIndex,
 	});

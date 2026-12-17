@@ -142,6 +142,25 @@ describe('Liddie Trigger: webhook', () => {
 		const liveResult = await trigger.webhook.call(liveDelivery.ctx);
 		expect(liveResult.workflowData?.[0][0].json.livemode).toBe(true);
 	});
+
+	it('should never report livemode true for a sandbox credential', async () => {
+		// A body without livemode (the production shape) or with a non-boolean value.
+		for (const livemode of [undefined, 'false', 1]) {
+			const payload: Record<string, unknown> = { ...finished, livemode };
+			if (livemode === undefined) delete payload.livemode;
+			const { ctx } = webhookHarness(delivery(payload));
+			const result = await trigger.webhook.call(ctx);
+			expect(result.workflowData?.[0][0].json.livemode, String(livemode)).toBe(false);
+		}
+	});
+
+	it('should list the emitted events with readable names and keep their values', () => {
+		const events = trigger.description.properties.find((p) => p.name === 'events');
+		const options = (events?.options ?? []).map((o) => ('value' in o ? [o.name, o.value] : []));
+		expect(options).toContainEqual(['Payment Finished', 'payment.finished']);
+		expect(options).toContainEqual(['Payment Partially Paid', 'payment.partially_paid']);
+		expect(options).toHaveLength(8);
+	});
 });
 
 describe('Liddie Trigger: credential problems', () => {
