@@ -20,7 +20,14 @@ const zoneOffsetMs = (instantMs: number, timeZone: string): number => {
 		second: '2-digit',
 	}).formatToParts(new Date(instantMs));
 	const get = (type: string): number => Number(parts.find((part) => part.type === type)?.value);
-	const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), get('second'));
+	const asUtc = Date.UTC(
+		get('year'),
+		get('month') - 1,
+		get('day'),
+		get('hour'),
+		get('minute'),
+		get('second'),
+	);
 	return asUtc - Math.floor(instantMs / 1000) * 1000;
 };
 
@@ -30,7 +37,15 @@ export const toInstant = (value: unknown, timeZone: string): unknown => {
 	if (!match) return value;
 	const [, year, month, day, hour, minute, second = '0', fraction = ''] = match;
 	const ms = fraction === '' ? 0 : Math.floor(Number(`0${fraction}`) * 1000);
-	const wall = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second), ms);
+	const wall = Date.UTC(
+		Number(year),
+		Number(month) - 1,
+		Number(day),
+		Number(hour),
+		Number(minute),
+		Number(second),
+		ms,
+	);
 	let zone = timeZone;
 	try {
 		new Intl.DateTimeFormat('en-US', { timeZone: zone });

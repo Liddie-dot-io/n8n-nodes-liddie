@@ -8,7 +8,11 @@ import { LIVE_KEY, WEBHOOK_SECRET, credentials, hookHarness, webhookHarness } fr
 
 const trigger = new LiddieTrigger();
 
-const delivery = (payload: Record<string, unknown>, secret = WEBHOOK_SECRET, timestamp = Math.floor(Date.now() / 1000)) => {
+const delivery = (
+	payload: Record<string, unknown>,
+	secret = WEBHOOK_SECRET,
+	timestamp = Math.floor(Date.now() / 1000),
+) => {
 	const body = JSON.stringify(payload);
 	return {
 		rawBody: Buffer.from(body),
@@ -21,7 +25,12 @@ const delivery = (payload: Record<string, unknown>, secret = WEBHOOK_SECRET, tim
 	};
 };
 
-const finished = { event: 'payment.finished', paymentId: '6a0000000000000000000001', amountPaid: 0.5, livemode: false };
+const finished = {
+	event: 'payment.finished',
+	paymentId: '6a0000000000000000000001',
+	amountPaid: 0.5,
+	livemode: false,
+};
 
 describe('Liddie Trigger: webhook', () => {
 	it('should emit one item for a verified delivery', async () => {
@@ -72,7 +81,10 @@ describe('Liddie Trigger: webhook', () => {
 	});
 
 	it('should fail closed with 401 when the credential has no secret', async () => {
-		const { ctx, response } = webhookHarness({ ...delivery(finished), creds: credentials({ webhookSecret: '' }) });
+		const { ctx, response } = webhookHarness({
+			...delivery(finished),
+			creds: credentials({ webhookSecret: '' }),
+		});
 		const result = await trigger.webhook.call(ctx);
 		expect(response.statusCode).toBe(401);
 		expect(result.workflowData).toBeUndefined();
@@ -98,7 +110,10 @@ describe('Liddie Trigger: webhook', () => {
 	});
 
 	it('should acknowledge and ignore events that are not selected', async () => {
-		const { ctx, response } = webhookHarness({ ...delivery(finished), events: ['payment.expired'] });
+		const { ctx, response } = webhookHarness({
+			...delivery(finished),
+			events: ['payment.expired'],
+		});
 		const result = await trigger.webhook.call(ctx);
 		expect(response.statusCode).toBeUndefined();
 		expect(result.workflowData).toBeUndefined();
@@ -143,14 +158,16 @@ describe('Liddie Trigger: credential problems', () => {
 
 describe('Liddie Trigger: activation', () => {
 	it('should refuse activation without a webhook secret', async () => {
-		await expect(trigger.webhookMethods.default.create.call(hookHarness(credentials({ webhookSecret: '  ' })))).rejects.toBeInstanceOf(
-			NodeOperationError,
-		);
+		await expect(
+			trigger.webhookMethods.default.create.call(hookHarness(credentials({ webhookSecret: '  ' }))),
+		).rejects.toBeInstanceOf(NodeOperationError);
 	});
 
 	it('should refuse activation with a key of the wrong environment', async () => {
 		await expect(
-			trigger.webhookMethods.default.create.call(hookHarness(credentials({ environment: 'production' }))),
+			trigger.webhookMethods.default.create.call(
+				hookHarness(credentials({ environment: 'production' })),
+			),
 		).rejects.toBeInstanceOf(NodeOperationError);
 	});
 

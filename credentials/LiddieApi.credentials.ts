@@ -13,7 +13,8 @@ export class LiddieApi implements ICredentialType {
 
 	icon: Icon = { light: 'file:../icons/liddie.svg', dark: 'file:../icons/liddie.dark.svg' };
 
-	documentationUrl = 'https://github.com/Liddie-dot-io/n8n-nodes-liddie?tab=readme-ov-file#credentials';
+	documentationUrl =
+		'https://github.com/Liddie-dot-io/n8n-nodes-liddie?tab=readme-ov-file#credentials';
 
 	properties: INodeProperties[] = [
 		{

@@ -140,7 +140,8 @@ export const paymentFields: INodeProperties[] = [
 				type: 'string',
 				default: '',
 				placeholder: 'https://shop.example.com/thank-you',
-				description: 'Where the hosted checkout sends the payer after a final status (HTTPS in production)',
+				description:
+					'Where the hosted checkout sends the payer after a final status (HTTPS in production)',
 			},
 			{
 				displayName: 'Invoice Cancel URL',
@@ -193,13 +194,21 @@ export const paymentFields: INodeProperties[] = [
 		required: true,
 		displayOptions: show(['simulate']),
 		options: [
-			{ name: 'AML Flag', value: 'aml_flag', description: 'Pay in full from a flagged test sender' },
+			{
+				name: 'AML Flag',
+				value: 'aml_flag',
+				description: 'Pay in full from a flagged test sender',
+			},
 			{ name: 'Cancel', value: 'cancel', description: 'Cancel the waiting payment' },
 			{ name: 'Expire', value: 'expire', description: 'Expire the payment with nothing received' },
 			{ name: 'Overpaid', value: 'overpaid', description: 'Pay more than the amount owed' },
 			{ name: 'Paid', value: 'paid', description: 'Pay the amount still owed' },
 			{ name: 'Partial', value: 'partial', description: 'Pay part of the amount owed' },
-			{ name: 'Repeat Deposit', value: 'repeat_deposit', description: 'Pay a settled payment again' },
+			{
+				name: 'Repeat Deposit',
+				value: 'repeat_deposit',
+				description: 'Pay a settled payment again',
+			},
 			{ name: 'Underpaid', value: 'underpaid', description: 'Pay less than the amount owed' },
 			{ name: 'Wrong Currency', value: 'wrong_currency', description: 'Pay in a sibling currency' },
 		],
@@ -229,7 +238,11 @@ export const paymentFields: INodeProperties[] = [
 				type: 'options',
 				options: [
 					{ name: 'Instant', value: 'instant', description: 'Write the deposit fully confirmed' },
-					{ name: 'Stepped', value: 'stepped', description: 'Write the deposit with zero confirmations' },
+					{
+						name: 'Stepped',
+						value: 'stepped',
+						description: 'Write the deposit with zero confirmations',
+					},
 				],
 				default: 'instant',
 			},

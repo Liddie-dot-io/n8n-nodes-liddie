@@ -66,7 +66,8 @@ export const verifyWebhook = ({
 	secret,
 	nowSeconds,
 }: VerifyWebhookInput): WebhookVerification => {
-	if (typeof secret !== 'string' || secret.length === 0) return { ok: false, reason: 'missing secret' };
+	if (typeof secret !== 'string' || secret.length === 0)
+		return { ok: false, reason: 'missing secret' };
 	let body: Buffer;
 	if (Buffer.isBuffer(rawBody)) body = rawBody;
 	else if (typeof rawBody === 'string') body = Buffer.from(rawBody, 'utf8');
@@ -78,7 +79,10 @@ export const verifyWebhook = ({
 	if (!timestamp || !TIMESTAMP_RE.test(timestamp)) {
 		return { ok: false, reason: 'missing or invalid timestamp' };
 	}
-	if (!Number.isFinite(nowSeconds) || Math.abs(nowSeconds - Number(timestamp)) > WEBHOOK_TOLERANCE_SECONDS) {
+	if (
+		!Number.isFinite(nowSeconds) ||
+		Math.abs(nowSeconds - Number(timestamp)) > WEBHOOK_TOLERANCE_SECONDS
+	) {
 		return { ok: false, reason: 'timestamp outside tolerance' };
 	}
 	if (!signature || !SIGNATURE_RE.test(signature)) {
@@ -101,7 +105,12 @@ export const verifyWebhook = ({
 	// Only the body is signed: the event and the identifiers come from it. An event header
 	// that disagrees with the signed body means the request was tampered with.
 	const { event, paymentId } = payload;
-	if (typeof event !== 'string' || event === '' || typeof paymentId !== 'string' || paymentId === '') {
+	if (
+		typeof event !== 'string' ||
+		event === '' ||
+		typeof paymentId !== 'string' ||
+		paymentId === ''
+	) {
 		return { ok: false, reason: 'body lacks event or paymentId' };
 	}
 	const eventHeader = header('x-liddie-event');

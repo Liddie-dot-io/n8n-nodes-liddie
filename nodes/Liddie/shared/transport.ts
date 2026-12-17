@@ -63,7 +63,12 @@ export const describeApiError = (
 		message = clean(error);
 	}
 	let description = HINTS[status];
-	if (status === 400 && request?.method === 'POST' && request.path === '/api/v1/payments' && code === undefined) {
+	if (
+		status === 400 &&
+		request?.method === 'POST' &&
+		request.path === '/api/v1/payments' &&
+		code === undefined
+	) {
 		description =
 			'Common causes: the amount is below the minimum for the selected currency (use a larger amount or another coin), the currency is not enabled for your account, or a callback URL is not allowed.';
 	}
@@ -76,7 +81,9 @@ export const redact = (text: string | undefined, secret: string): string | undef
 	text === undefined || secret.length < 8 ? text : text.split(secret).join('[redacted]');
 
 /** Read the credential, check it, and return the environment it points at. */
-export const getEnvironment = async (ctx: LiddieContext): Promise<{ env: LiddieEnvironment; apiKey: string }> => {
+export const getEnvironment = async (
+	ctx: LiddieContext,
+): Promise<{ env: LiddieEnvironment; apiKey: string }> => {
 	const credentials = await ctx.getCredentials(CREDENTIAL_NAME);
 	const env = resolveEnvironment(credentials);
 	return { env, apiKey: String(credentials.apiKey) };
@@ -115,29 +122,36 @@ export async function liddieApiRequest(
 
 	let response: unknown;
 	try {
-		response = await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL_NAME, options);
+		response = await this.helpers.httpRequestWithAuthentication.call(
+			this,
+			CREDENTIAL_NAME,
+			options,
+		);
 	} catch (error) {
 		// Only the error name and code: transport messages can echo request details.
 		const name = error instanceof Error ? error.name : 'NetworkError';
-		const code = isPlainObject(error) && typeof error.code === 'string' ? ` (${clean(error.code)})` : '';
-		throw new NodeApiError(
-			this.getNode(),
-			{ message: 'Request to Liddie failed' } as JsonObject,
-			{
-				message: `Request to Liddie failed: ${clean(name)}${code}`,
-				description: 'Liddie could not be reached. Check the network connection and retry.',
-				itemIndex,
-			},
-		);
+		const code =
+			isPlainObject(error) && typeof error.code === 'string' ? ` (${clean(error.code)})` : '';
+		throw new NodeApiError(this.getNode(), { message: 'Request to Liddie failed' } as JsonObject, {
+			message: `Request to Liddie failed: ${clean(name)}${code}`,
+			description: 'Liddie could not be reached. Check the network connection and retry.',
+			itemIndex,
+		});
 	}
 
-	const statusCode = isPlainObject(response) && typeof response.statusCode === 'number' ? response.statusCode : 0;
+	const statusCode =
+		isPlainObject(response) && typeof response.statusCode === 'number' ? response.statusCode : 0;
 	const body = isPlainObject(response) ? response.body : undefined;
 	if (statusCode >= 200 && statusCode < 300) return body;
 
 	const details =
 		statusCode === 0
-			? { message: 'Unexpected response from Liddie', httpCode: '502', description: undefined, code: undefined }
+			? {
+					message: 'Unexpected response from Liddie',
+					httpCode: '502',
+					description: undefined,
+					code: undefined,
+				}
 			: describeApiError(statusCode, body, request);
 	const message = redact(details.message, apiKey) ?? details.message;
 	const description = redact(details.description, apiKey);

@@ -29,8 +29,11 @@ const signedRequest = (body = JSON.stringify(payload), timestamp: number = NOW) 
 	} as Record<string, string | string[] | undefined>,
 });
 
-const verify = (input: { rawBody: unknown; headers: unknown }, secret: unknown = SECRET, nowSeconds = NOW) =>
-	verifyWebhook({ ...input, secret, nowSeconds });
+const verify = (
+	input: { rawBody: unknown; headers: unknown },
+	secret: unknown = SECRET,
+	nowSeconds = NOW,
+) => verifyWebhook({ ...input, secret, nowSeconds });
 
 describe('verifyWebhook', () => {
 	it('should accept a correctly signed delivery and return the signed payload', () => {
@@ -52,8 +55,13 @@ describe('verifyWebhook', () => {
 
 	it('should reject a tampered body', () => {
 		const request = signedRequest();
-		const tampered = Buffer.from(request.rawBody.toString('utf8').replace('0.5,"underpaid"', '5,"underpaid"'));
-		expect(verify({ ...request, rawBody: tampered })).toEqual({ ok: false, reason: 'signature mismatch' });
+		const tampered = Buffer.from(
+			request.rawBody.toString('utf8').replace('0.5,"underpaid"', '5,"underpaid"'),
+		);
+		expect(verify({ ...request, rawBody: tampered })).toEqual({
+			ok: false,
+			reason: 'signature mismatch',
+		});
 	});
 
 	it('should reject a re-serialized body even when it is equivalent JSON', () => {
@@ -62,7 +70,10 @@ describe('verifyWebhook', () => {
 	});
 
 	it('should reject a signature made with another secret', () => {
-		expect(verify(signedRequest(), 'b'.repeat(64))).toEqual({ ok: false, reason: 'signature mismatch' });
+		expect(verify(signedRequest(), 'b'.repeat(64))).toEqual({
+			ok: false,
+			reason: 'signature mismatch',
+		});
 	});
 
 	it('should fail closed when the secret is missing or not a string', () => {
@@ -75,13 +86,19 @@ describe('verifyWebhook', () => {
 	it('should reject a delivery without a signature header', () => {
 		const { headers, rawBody } = signedRequest();
 		delete headers['x-liddie-sig'];
-		expect(verify({ rawBody, headers })).toEqual({ ok: false, reason: 'missing or malformed signature' });
+		expect(verify({ rawBody, headers })).toEqual({
+			ok: false,
+			reason: 'missing or malformed signature',
+		});
 	});
 
 	it('should reject a delivery without a timestamp header', () => {
 		const { headers, rawBody } = signedRequest();
 		delete headers['x-liddie-timestamp'];
-		expect(verify({ rawBody, headers })).toEqual({ ok: false, reason: 'missing or invalid timestamp' });
+		expect(verify({ rawBody, headers })).toEqual({
+			ok: false,
+			reason: 'missing or invalid timestamp',
+		});
 	});
 
 	it('should reject a replay outside the tolerance window, old or future', () => {
@@ -134,7 +151,10 @@ describe('verifyWebhook', () => {
 
 	it('should reject validly signed JSON that is not an object', () => {
 		for (const body of ['[1,2]', 'null', '"text"', '42']) {
-			expect(verify(signedRequest(body))).toEqual({ ok: false, reason: 'body is not a JSON object' });
+			expect(verify(signedRequest(body))).toEqual({
+				ok: false,
+				reason: 'body is not a JSON object',
+			});
 		}
 	});
 
@@ -164,7 +184,10 @@ describe('verifyWebhook', () => {
 
 	it('should reject a raw body of the wrong type instead of re-serializing it', () => {
 		const { headers } = signedRequest();
-		expect(verify({ rawBody: payload, headers })).toEqual({ ok: false, reason: 'raw body required' });
+		expect(verify({ rawBody: payload, headers })).toEqual({
+			ok: false,
+			reason: 'raw body required',
+		});
 		expect(verify({ rawBody: undefined, headers }).ok).toBe(false);
 	});
 
@@ -172,7 +195,9 @@ describe('verifyWebhook', () => {
 		const { rawBody } = signedRequest();
 		expect(verify({ rawBody, headers: undefined }).ok).toBe(false);
 		expect(verify({ rawBody, headers: 'x-liddie-sig: 00' }).ok).toBe(false);
-		expect(verify({ rawBody, headers: { 'x-liddie-sig': 7, 'x-liddie-timestamp': NOW } }).ok).toBe(false);
+		expect(verify({ rawBody, headers: { 'x-liddie-sig': 7, 'x-liddie-timestamp': NOW } }).ok).toBe(
+			false,
+		);
 	});
 
 	it('should give a dedupe key built only from signed fields', () => {

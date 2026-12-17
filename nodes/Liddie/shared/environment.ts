@@ -50,7 +50,9 @@ export const resolveEnvironment = (credentials: {
 }): LiddieEnvironment => {
 	const { environment, apiKey } = credentials;
 	if (!isEnvironmentName(environment)) {
-		throw new LiddieConfigError('Unknown Liddie environment: choose Sandbox or Production in the credential');
+		throw new LiddieConfigError(
+			'Unknown Liddie environment: choose Sandbox or Production in the credential',
+		);
 	}
 	const env = ENVIRONMENTS[environment];
 	if (typeof apiKey !== 'string' || !apiKey.startsWith(env.keyPrefix)) {
@@ -59,9 +61,7 @@ export const resolveEnvironment = (credentials: {
 		);
 	}
 	if (!API_KEY_BODY_RE.test(apiKey.slice(env.keyPrefix.length))) {
-		throw new LiddieConfigError(
-			'The API key is malformed (check for spaces or hidden characters)',
-		);
+		throw new LiddieConfigError('The API key is malformed (check for spaces or hidden characters)');
 	}
 	return env;
 };

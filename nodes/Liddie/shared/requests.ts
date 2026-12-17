@@ -119,7 +119,9 @@ export const parseCryptoAmount = (amount: unknown): string => {
 
 export const assertIdempotencyKey = (value: unknown): string => {
 	if (typeof value !== 'string' || !IDEMPOTENCY_KEY_RE.test(value)) {
-		throw new LiddieInputError('Idempotency key must be 1-255 printable ASCII characters without spaces');
+		throw new LiddieInputError(
+			'Idempotency key must be 1-255 printable ASCII characters without spaces',
+		);
 	}
 	return value;
 };
@@ -194,7 +196,11 @@ export const buildCreatePayment = (input: CreatePaymentInput): LiddieRequest => 
 	const body: Record<string, unknown> = { amount: parseFiatAmount(input.amount) };
 	const currency = optionalTicker(input.currency, 'Currency');
 	if (currency !== undefined) body.currency = currency;
-	if (input.fiatCurrency !== undefined && input.fiatCurrency !== null && input.fiatCurrency !== '') {
+	if (
+		input.fiatCurrency !== undefined &&
+		input.fiatCurrency !== null &&
+		input.fiatCurrency !== ''
+	) {
 		if (input.fiatCurrency !== 'USD' && input.fiatCurrency !== 'EUR') {
 			throw new LiddieInputError('Fiat currency must be USD or EUR');
 		}
@@ -220,7 +226,12 @@ export const buildCreatePayment = (input: CreatePaymentInput): LiddieRequest => 
 	}
 	const metadata = parseMetadata(input.metadata);
 	if (metadata !== undefined) body.metadata = metadata;
-	if (input.expiresIn !== undefined && input.expiresIn !== null && input.expiresIn !== '' && input.expiresIn !== 0) {
+	if (
+		input.expiresIn !== undefined &&
+		input.expiresIn !== null &&
+		input.expiresIn !== '' &&
+		input.expiresIn !== 0
+	) {
 		const expiresIn = input.expiresIn;
 		if (
 			typeof expiresIn !== 'number' ||
@@ -228,7 +239,9 @@ export const buildCreatePayment = (input: CreatePaymentInput): LiddieRequest => 
 			expiresIn < MIN_EXPIRES_IN ||
 			expiresIn > MAX_EXPIRES_IN
 		) {
-			throw new LiddieInputError(`Expires in must be a whole number of seconds from ${MIN_EXPIRES_IN} to ${MAX_EXPIRES_IN}`);
+			throw new LiddieInputError(
+				`Expires in must be a whole number of seconds from ${MIN_EXPIRES_IN} to ${MAX_EXPIRES_IN}`,
+			);
 		}
 		body.expiresIn = expiresIn;
 	}
@@ -274,13 +287,17 @@ export const buildListPayments = (
 	page: number,
 	limit: number,
 ): LiddieRequest => {
-	if (!Number.isInteger(page) || page < 1) throw new LiddieInputError('Page must be a positive integer');
+	if (!Number.isInteger(page) || page < 1)
+		throw new LiddieInputError('Page must be a positive integer');
 	if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) {
 		throw new LiddieInputError(`Page size must be from 1 to ${MAX_PAGE_SIZE}`);
 	}
 	const qs: Record<string, string | number> = { page, limit };
 	if (filters.status !== undefined && filters.status !== '') {
-		if (typeof filters.status !== 'string' || !(PAYMENT_STATUSES as readonly string[]).includes(filters.status)) {
+		if (
+			typeof filters.status !== 'string' ||
+			!(PAYMENT_STATUSES as readonly string[]).includes(filters.status)
+		) {
 			throw new LiddieInputError('Status is not a Liddie payment status');
 		}
 		qs.status = filters.status;
@@ -318,7 +335,9 @@ export const buildSimulatePayment = (input: SimulatePaymentInput): LiddieRequest
 	if (input.amount !== undefined && input.amount !== null && input.amount !== '') {
 		const amount = typeof input.amount === 'string' ? input.amount.trim() : input.amount;
 		if (typeof amount !== 'string' || !SIMULATION_AMOUNT_RE.test(amount) || !/[1-9]/.test(amount)) {
-			throw new LiddieInputError('Simulated amount must be a plain decimal string in the payment currency');
+			throw new LiddieInputError(
+				'Simulated amount must be a plain decimal string in the payment currency',
+			);
 		}
 		body.amount = amount;
 	}
@@ -341,7 +360,8 @@ export interface CreateRefundInput {
 export const buildCreateRefund = (input: CreateRefundInput): LiddieRequest => {
 	const paymentId = assertObjectId(input.paymentId, 'Payment ID');
 	const amount = parseCryptoAmount(input.amount);
-	const destination = typeof input.destinationAddress === 'string' ? input.destinationAddress.trim() : '';
+	const destination =
+		typeof input.destinationAddress === 'string' ? input.destinationAddress.trim() : '';
 	if (destination.length < 4 || destination.length > 256 || /\s/.test(destination)) {
 		throw new LiddieInputError('Destination address must be 4-256 characters without spaces');
 	}
@@ -363,6 +383,12 @@ export const buildListRefunds = (paymentId: unknown): LiddieRequest => ({
 	path: `/api/v1/payments/${assertObjectId(paymentId, 'Payment ID')}/refunds`,
 });
 
-export const buildListCurrencies = (): LiddieRequest => ({ method: 'GET', path: '/api/v1/currencies' });
+export const buildListCurrencies = (): LiddieRequest => ({
+	method: 'GET',
+	path: '/api/v1/currencies',
+});
 
-export const buildGetBalances = (): LiddieRequest => ({ method: 'GET', path: '/api/v1/ledger/balances' });
+export const buildGetBalances = (): LiddieRequest => ({
+	method: 'GET',
+	path: '/api/v1/ledger/balances',
+});

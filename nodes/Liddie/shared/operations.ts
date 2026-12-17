@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { NodeApiError, NodeOperationError, type IDataObject, type IExecuteFunctions, type JsonObject } from 'n8n-workflow';
+import {
+	NodeApiError,
+	NodeOperationError,
+	type IDataObject,
+	type IExecuteFunctions,
+	type JsonObject,
+} from 'n8n-workflow';
 
 import { checkoutUrl } from './environment';
 import {
@@ -34,15 +40,22 @@ const unexpected = (ctx: IExecuteFunctions, what: string, itemIndex: number): No
 		itemIndex,
 	});
 
-const call = async (ctx: IExecuteFunctions, request: LiddieRequest, itemIndex: number): Promise<unknown> =>
-	liddieApiRequest.call(ctx, request, itemIndex);
+const call = async (
+	ctx: IExecuteFunctions,
+	request: LiddieRequest,
+	itemIndex: number,
+): Promise<unknown> => liddieApiRequest.call(ctx, request, itemIndex);
 
 /**
  * Idempotency key used when the user gives none: stable for one execution, node, run and
  * item, so n8n's "Retry On Fail" never creates a second payment or pays a refund twice,
  * while each pass of a loop (a new run of the node) gets its own key.
  */
-export const defaultIdempotencyKey = (ctx: IExecuteFunctions, operation: string, itemIndex: number): string => {
+export const defaultIdempotencyKey = (
+	ctx: IExecuteFunctions,
+	operation: string,
+	itemIndex: number,
+): string => {
 	const executionId = ctx.getExecutionId();
 	const runIndex = ctx.getWorkflowDataProxy(itemIndex).$runIndex;
 	if (typeof executionId !== 'string' || executionId === '' || typeof runIndex !== 'number') {
@@ -54,7 +67,12 @@ export const defaultIdempotencyKey = (ctx: IExecuteFunctions, operation: string,
 	return `n8n-${digest}`;
 };
 
-const unwrapData = (ctx: IExecuteFunctions, body: unknown, what: string, itemIndex: number): IDataObject => {
+const unwrapData = (
+	ctx: IExecuteFunctions,
+	body: unknown,
+	what: string,
+	itemIndex: number,
+): IDataObject => {
 	if (isPlainObject(body) && body.ok === true && isPlainObject(body.data)) return body.data;
 	throw unexpected(ctx, what, itemIndex);
 };
@@ -80,7 +98,8 @@ async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataOb
 		idempotencyKey,
 	});
 	const body = await call(ctx, request, i);
-	if (!isPlainObject(body) || typeof body.paymentId !== 'string') throw unexpected(ctx, 'payment', i);
+	if (!isPlainObject(body) || typeof body.paymentId !== 'string')
+		throw unexpected(ctx, 'payment', i);
 	const { env } = await getEnvironment(ctx);
 	return [{ ...body, checkoutUrl: checkoutUrl(env, body.invoiceUrl) ?? null, idempotencyKey }];
 }
@@ -172,17 +191,34 @@ async function createRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObj
 		idempotencyKey,
 	});
 	const refund = unwrapData(ctx, await call(ctx, request, i), 'refund', i);
-	if (typeof refund.id !== 'string' || typeof refund.status !== 'string') throw unexpected(ctx, 'refund', i);
+	if (typeof refund.id !== 'string' || typeof refund.status !== 'string')
+		throw unexpected(ctx, 'refund', i);
 	return [{ ...refund, idempotencyKey }];
 }
 
 async function getRefund(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
-	return [unwrapData(ctx, await call(ctx, buildGetRefund(ctx.getNodeParameter('refundId', i)), i), 'refund', i)];
+	return [
+		unwrapData(
+			ctx,
+			await call(ctx, buildGetRefund(ctx.getNodeParameter('refundId', i)), i),
+			'refund',
+			i,
+		),
+	];
 }
 
 async function refundSummary(ctx: IExecuteFunctions, i: number): Promise<IDataObject> {
-	const data = unwrapData(ctx, await call(ctx, buildListRefunds(ctx.getNodeParameter('paymentId', i)), i), 'refund list', i);
-	if (!Array.isArray(data.refunds) || !data.refunds.every(isPlainObject) || typeof data.refundable !== 'string') {
+	const data = unwrapData(
+		ctx,
+		await call(ctx, buildListRefunds(ctx.getNodeParameter('paymentId', i)), i),
+		'refund list',
+		i,
+	);
+	if (
+		!Array.isArray(data.refunds) ||
+		!data.refunds.every(isPlainObject) ||
+		typeof data.refundable !== 'string'
+	) {
 		throw unexpected(ctx, 'refund list', i);
 	}
 	return data;
@@ -195,7 +231,13 @@ async function listRefunds(ctx: IExecuteFunctions, i: number): Promise<IDataObje
 
 async function getRefundable(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const { refunds, ...summary } = await refundSummary(ctx, i);
-	return [{ ...summary, paymentId: String(ctx.getNodeParameter('paymentId', i)).trim(), refundCount: (refunds as unknown[]).length }];
+	return [
+		{
+			...summary,
+			paymentId: String(ctx.getNodeParameter('paymentId', i)).trim(),
+			refundCount: (refunds as unknown[]).length,
+		},
+	];
 }
 
 /** Both documented shapes: objects with a merchant context, bare tickers without one. */
@@ -218,7 +260,11 @@ async function listCurrencies(ctx: IExecuteFunctions, i: number): Promise<IDataO
 
 async function listBalances(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const body = await call(ctx, buildGetBalances(), i);
-	if (!isPlainObject(body) || !Array.isArray(body.balances) || !body.balances.every(isPlainObject)) {
+	if (
+		!isPlainObject(body) ||
+		!Array.isArray(body.balances) ||
+		!body.balances.every(isPlainObject)
+	) {
 		throw unexpected(ctx, 'balance list', i);
 	}
 	return takeLimit(ctx, body.balances as IDataObject[], i);

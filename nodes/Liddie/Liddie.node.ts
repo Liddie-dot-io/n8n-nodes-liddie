@@ -70,9 +70,13 @@ export class Liddie implements INodeType {
 	methods = {
 		loadOptions: {
 			async getCurrencies(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const currencies = normalizeCurrencies(await liddieApiRequest.call(this, buildListCurrencies())) ?? [];
+				const currencies =
+					normalizeCurrencies(await liddieApiRequest.call(this, buildListCurrencies())) ?? [];
 				const options = currencies.map((entry) => ({
-					name: typeof entry.name === 'string' ? `${entry.name} (${String(entry.currency)})` : String(entry.currency),
+					name:
+						typeof entry.name === 'string'
+							? `${entry.name} (${String(entry.currency)})`
+							: String(entry.currency),
 					value: String(entry.currency),
 				}));
 				return [{ name: 'Let the Payer Choose', value: '' }, ...options];
@@ -90,9 +94,13 @@ export class Liddie implements INodeType {
 				const operation = this.getNodeParameter('operation', i) as string;
 				const handler = getHandler(resource, operation);
 				if (handler === undefined) {
-					throw new NodeOperationError(this.getNode(), `Unsupported operation: ${resource} ${operation}`, {
-						itemIndex: i,
-					});
+					throw new NodeOperationError(
+						this.getNode(),
+						`Unsupported operation: ${resource} ${operation}`,
+						{
+							itemIndex: i,
+						},
+					);
 				}
 				const results = await handler(this, i);
 				for (const json of results) returnData.push({ json, pairedItem: { item: i } });

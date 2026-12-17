@@ -36,14 +36,20 @@ describe('resolveEnvironment', () => {
 		} catch (error) {
 			expect((error as Error).message).not.toContain(SANDBOX_KEY);
 		}
-		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: LIVE_KEY })).toThrow(/lid_test_/);
+		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: LIVE_KEY })).toThrow(
+			/lid_test_/,
+		);
 	});
 
 	it('should refuse unknown environments and malformed or non-string keys', () => {
 		expect(() => resolveEnvironment({ environment: 'staging', apiKey: SANDBOX_KEY })).toThrow();
 		expect(() => resolveEnvironment({ environment: '__proto__', apiKey: SANDBOX_KEY })).toThrow();
-		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: `${SANDBOX_KEY}\n` })).toThrow(/malformed/);
-		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: 'lid_test_ab cd efgh' })).toThrow();
+		expect(() =>
+			resolveEnvironment({ environment: 'sandbox', apiKey: `${SANDBOX_KEY}\n` }),
+		).toThrow(/malformed/);
+		expect(() =>
+			resolveEnvironment({ environment: 'sandbox', apiKey: 'lid_test_ab cd efgh' }),
+		).toThrow();
 		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: 'lid_test_' })).toThrow();
 		expect(() => resolveEnvironment({ environment: 'sandbox', apiKey: 42 })).toThrow();
 	});
@@ -51,12 +57,23 @@ describe('resolveEnvironment', () => {
 
 describe('checkoutUrl', () => {
 	it('should build the hosted checkout link on the environment origin', () => {
-		expect(checkoutUrl(ENVIRONMENTS.production, '/i/abc123')).toBe('https://dash.liddie.io/i/abc123');
-		expect(checkoutUrl(ENVIRONMENTS.sandbox, '/i/abc123')).toBe('https://sandbox.liddie.io/i/abc123');
+		expect(checkoutUrl(ENVIRONMENTS.production, '/i/abc123')).toBe(
+			'https://dash.liddie.io/i/abc123',
+		);
+		expect(checkoutUrl(ENVIRONMENTS.sandbox, '/i/abc123')).toBe(
+			'https://sandbox.liddie.io/i/abc123',
+		);
 	});
 
 	it('should refuse paths that would leave the origin', () => {
-		for (const bad of ['//evil.example/i/x', '/\\evil.example', 'https://evil.example/i', '/i/a b', 42, undefined]) {
+		for (const bad of [
+			'//evil.example/i/x',
+			'/\\evil.example',
+			'https://evil.example/i',
+			'/i/a b',
+			42,
+			undefined,
+		]) {
 			expect(checkoutUrl(ENVIRONMENTS.sandbox, bad)).toBeUndefined();
 		}
 	});
@@ -160,13 +177,17 @@ describe('buildCreatePayment', () => {
 			{ ...base, invoiceCallbackUrl: 'not a url' },
 			{ ...base, amount: '-30' },
 		];
-		for (const input of bad) expect(() => buildCreatePayment(input), JSON.stringify(input)).toThrow();
+		for (const input of bad)
+			expect(() => buildCreatePayment(input), JSON.stringify(input)).toThrow();
 	});
 });
 
 describe('payment and refund paths', () => {
 	it('should build fixed paths from validated ids', () => {
-		expect(buildGetPayment(PAYMENT_ID)).toEqual({ method: 'GET', path: `/api/v1/payments/${PAYMENT_ID}` });
+		expect(buildGetPayment(PAYMENT_ID)).toEqual({
+			method: 'GET',
+			path: `/api/v1/payments/${PAYMENT_ID}`,
+		});
 		expect(buildGetPayment(` ${PAYMENT_ID} `).path).toBe(`/api/v1/payments/${PAYMENT_ID}`);
 		expect(buildCancelPayment(PAYMENT_ID)).toEqual({
 			method: 'POST',
@@ -180,7 +201,15 @@ describe('payment and refund paths', () => {
 	});
 
 	it('should refuse ids that could change the path', () => {
-		for (const id of ['../../admin', `${PAYMENT_ID}/cancel`, `${PAYMENT_ID}?x=1`, 'refunds', '', 42, null]) {
+		for (const id of [
+			'../../admin',
+			`${PAYMENT_ID}/cancel`,
+			`${PAYMENT_ID}?x=1`,
+			'refunds',
+			'',
+			42,
+			null,
+		]) {
 			expect(() => buildGetPayment(id), String(id)).toThrow(/24-character/);
 			expect(() => buildGetRefund(id)).toThrow();
 		}
@@ -191,16 +220,33 @@ describe('buildListPayments', () => {
 	it('should send paging and only the filters given', () => {
 		expect(
 			buildListPayments(
-				{ status: 'FINISHED', currency: 'usdt_bsc', from: '2026-12-01', q: 'order-1', excludeAbandoned: true },
+				{
+					status: 'FINISHED',
+					currency: 'usdt_bsc',
+					from: '2026-12-01',
+					q: 'order-1',
+					excludeAbandoned: true,
+				},
 				2,
 				100,
 			),
 		).toEqual({
 			method: 'GET',
 			path: '/api/v1/payments',
-			qs: { page: 2, limit: 100, status: 'FINISHED', currency: 'USDT_BSC', from: '2026-12-01', q: 'order-1', excludeAbandoned: 'true' },
+			qs: {
+				page: 2,
+				limit: 100,
+				status: 'FINISHED',
+				currency: 'USDT_BSC',
+				from: '2026-12-01',
+				q: 'order-1',
+				excludeAbandoned: 'true',
+			},
 		});
-		expect(buildListPayments({ excludeAbandoned: false }, 1, 50).qs).toEqual({ page: 1, limit: 50 });
+		expect(buildListPayments({ excludeAbandoned: false }, 1, 50).qs).toEqual({
+			page: 1,
+			limit: 50,
+		});
 	});
 
 	it('should refuse invalid filters and page sizes', () => {
@@ -231,7 +277,12 @@ describe('buildCreateRefund', () => {
 	});
 
 	it('should refuse zero, negative, numeric and malformed amounts and bad addresses', () => {
-		const base = { paymentId: PAYMENT_ID, amount: '1', destinationAddress: 'ltc1qexample', idempotencyKey: 'r' };
+		const base = {
+			paymentId: PAYMENT_ID,
+			amount: '1',
+			destinationAddress: 'ltc1qexample',
+			idempotencyKey: 'r',
+		};
 		for (const amount of ['0', '0.000', '-1', '1e-3', 0.5, '', ' ', '1.']) {
 			expect(() => buildCreateRefund({ ...base, amount }), String(amount)).toThrow(/Amount/);
 		}
@@ -244,7 +295,14 @@ describe('buildCreateRefund', () => {
 
 describe('buildSimulatePayment', () => {
 	it('should build the sandbox simulate request', () => {
-		expect(buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '0.01', confirmations: 'stepped' })).toEqual({
+		expect(
+			buildSimulatePayment({
+				paymentId: PAYMENT_ID,
+				scenario: 'partial',
+				amount: '0.01',
+				confirmations: 'stepped',
+			}),
+		).toEqual({
 			method: 'POST',
 			path: `/api/v1/sandbox/payments/${PAYMENT_ID}/simulate`,
 			body: { scenario: 'partial', amount: '0.01', confirmations: 'stepped' },
@@ -253,8 +311,14 @@ describe('buildSimulatePayment', () => {
 
 	it('should refuse unknown scenarios and malformed amounts', () => {
 		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'steal' })).toThrow();
-		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '01.5' })).toThrow();
-		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'paid', confirmations: 'fast' })).toThrow();
-		expect(() => buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '0.000' })).toThrow();
+		expect(() =>
+			buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '01.5' }),
+		).toThrow();
+		expect(() =>
+			buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'paid', confirmations: 'fast' }),
+		).toThrow();
+		expect(() =>
+			buildSimulatePayment({ paymentId: PAYMENT_ID, scenario: 'partial', amount: '0.000' }),
+		).toThrow();
 	});
 });

@@ -22,7 +22,10 @@ const eventOptions = [
 
 const reject = (ctx: IWebhookFunctions): IWebhookResponseData => {
 	const res = ctx.getResponseObject();
-	res.status(401).json({ ok: false, error: { code: 'INVALID_SIGNATURE', message: 'Invalid webhook signature' } });
+	res.status(401).json({
+		ok: false,
+		error: { code: 'INVALID_SIGNATURE', message: 'Invalid webhook signature' },
+	});
 	return { noWebhookResponse: true };
 };
 
@@ -69,7 +72,8 @@ export class LiddieTrigger implements INodeType {
 				required: true,
 				options: eventOptions,
 				default: ['*'],
-				description: 'Events that start the workflow. Other verified events are acknowledged and ignored.',
+				description:
+					'Events that start the workflow. Other verified events are acknowledged and ignored.',
 			},
 			{
 				displayName: 'Respond',
@@ -109,11 +113,18 @@ export class LiddieTrigger implements INodeType {
 				} catch (error) {
 					throw new NodeOperationError(this.getNode(), (error as Error).message);
 				}
-				if (typeof credentials.webhookSecret !== 'string' || credentials.webhookSecret.trim() === '') {
-					throw new NodeOperationError(this.getNode(), 'The Liddie credential has no webhook signing secret', {
-						description:
-							'Rotate the webhook secret in the Liddie dashboard (Webhooks) and paste it into the Webhook Signing Secret field of the credential. Without it every delivery is rejected.',
-					});
+				if (
+					typeof credentials.webhookSecret !== 'string' ||
+					credentials.webhookSecret.trim() === ''
+				) {
+					throw new NodeOperationError(
+						this.getNode(),
+						'The Liddie credential has no webhook signing secret',
+						{
+							description:
+								'Rotate the webhook secret in the Liddie dashboard (Webhooks) and paste it into the Webhook Signing Secret field of the credential. Without it every delivery is rejected.',
+						},
+					);
 				}
 				return true;
 			},
@@ -131,7 +142,8 @@ export class LiddieTrigger implements INodeType {
 		}
 
 		const credentials = await this.getCredentials(CREDENTIAL_NAME);
-		const secret = typeof credentials.webhookSecret === 'string' ? credentials.webhookSecret.trim() : '';
+		const secret =
+			typeof credentials.webhookSecret === 'string' ? credentials.webhookSecret.trim() : '';
 		const verified = verifyWebhook({
 			rawBody: req.rawBody,
 			headers: req.headers,
@@ -148,12 +160,16 @@ export class LiddieTrigger implements INodeType {
 			env = resolveEnvironment(credentials);
 		} catch (error) {
 			// Without a known environment the sandbox guard below cannot run: fail closed.
-			this.logger.warn(`Liddie webhook rejected: credential check failed: ${(error as Error).message}`);
+			this.logger.warn(
+				`Liddie webhook rejected: credential check failed: ${(error as Error).message}`,
+			);
 			return reject(this);
 		}
 		// A sandbox delivery (livemode false) is test data: never start a production workflow on it.
 		if (env.name === 'production' && verified.payload.livemode === false) {
-			this.logger.warn('Liddie webhook ignored: sandbox delivery received with a production credential');
+			this.logger.warn(
+				'Liddie webhook ignored: sandbox delivery received with a production credential',
+			);
 			return { webhookResponse: { ok: true, ignored: 'sandbox delivery' } };
 		}
 
