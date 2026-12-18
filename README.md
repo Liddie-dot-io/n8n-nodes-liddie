@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Liddie-dot-io/n8n-nodes-liddie/main/assets/logo.png" alt="Liddie" width="96" height="96">
+  <img src="https://raw.githubusercontent.com/Liddie-dot-io/n8n-nodes-liddie/main/assets/social-preview.png" alt="Liddie x n8n: crypto payments, refunds and signed webhooks in your workflows" width="640">
 </p>
 
 # @liddie/n8n-nodes-liddie
