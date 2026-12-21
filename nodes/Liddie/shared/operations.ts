@@ -35,7 +35,14 @@ import {
 	liddieApiRequest,
 	type AmbiguousOutcome,
 } from './transport';
-import { errorMessage, hasOwn, isAiToolNodeType, isPlainObject, plainDecimal } from './util';
+import {
+	errorMessage,
+	fiatDecimal,
+	hasOwn,
+	isAiToolNodeType,
+	isPlainObject,
+	plainDecimal,
+} from './util';
 
 export { plainDecimal } from './util';
 
@@ -590,39 +597,51 @@ async function listBalances(ctx: IExecuteFunctions, i: number): Promise<IDataObj
 
 const MINIMUM_DECIMAL_RE = /^\d{1,30}(\.\d{1,30})?$/;
 
-/** A fiat minimum from the API (a JSON number, or a decimal string) as a plain decimal. */
-const minimumDecimal = (value: unknown): string | null => {
-	const text = typeof value === 'number' ? (value > 0 ? plainDecimal(value) : null) : value;
-	return typeof text === 'string' && MINIMUM_DECIMAL_RE.test(text) && /[1-9]/.test(text)
-		? text
-		: null;
+/**
+ * A fiat minimum from the API (a JSON number, or a decimal string) as a fixed two-decimal
+ * string ("23.00"). Null when it is absent, not positive, or not a cent amount.
+ */
+const minimumFiat = (value: unknown): string | null => {
+	const text = fiatDecimal(value);
+	return text !== null && /[1-9]/.test(text) ? text : null;
 };
 
 /**
  * One minimum-order row, with only the figures the API sent in a checked shape. A figure
  * that is missing or malformed is null, never derived from another field: an older server
  * sends only an indicative USD figure (minAmountUsd), which is not the enforced minimum in
- * the requested fiat. The fee basis (feeBps) and the float crypto figure are left out.
+ * the requested fiat. The fiat figures are fixed two-decimal strings; one with more
+ * decimals is malformed (null with a warning), never rounded. The fee basis (feeBps) and
+ * the float crypto figure are left out.
  */
 export const simplifyMinimumOrder = (row: IDataObject, fiat: string): IDataObject => {
-	const minimumAmount = minimumDecimal(row.minimumAmount);
+	const minimumAmount = minimumFiat(row.minimumAmount);
 	const minimumCurrency =
 		row.minimumCurrency === 'USD' || row.minimumCurrency === 'EUR' ? row.minimumCurrency : null;
+	const minimumUsd = minimumFiat(row.minimumUsd);
 	const cryptoText = row.minAmountCryptoStr;
 	const out: IDataObject = {
 		currency: row.currency,
 		minimumAmount: minimumCurrency === null ? null : minimumAmount,
 		minimumCurrency: minimumAmount === null ? null : minimumCurrency,
-		minimumUsd: minimumDecimal(row.minimumUsd),
+		minimumUsd,
 		minAmountCryptoStr:
 			typeof cryptoText === 'string' && MINIMUM_DECIMAL_RE.test(cryptoText) ? cryptoText : null,
 	};
+	const warnings: string[] = [];
 	if (out.minimumAmount === null) {
-		out.warning =
-			'Liddie did not return the enforced minimum for this coin (minimumAmount and minimumCurrency), so none is given. The server may not support it yet: check the minimum in the Liddie dashboard, or read it from the AMOUNT_BELOW_MINIMUM error of Payment > Create.';
+		warnings.push(
+			'Liddie did not return the enforced minimum for this coin (minimumAmount and minimumCurrency) in a valid shape, so none is given. The server may not support it yet: check the minimum in the Liddie dashboard, or read it from the AMOUNT_BELOW_MINIMUM error of Payment > Create.',
+		);
 	} else if (out.minimumCurrency !== fiat) {
-		out.warning = `Liddie gave this minimum in ${String(out.minimumCurrency)}, not the requested ${fiat}.`;
+		warnings.push(
+			`Liddie gave this minimum in ${String(out.minimumCurrency)}, not the requested ${fiat}.`,
+		);
 	}
+	if (minimumUsd === null && row.minimumUsd !== undefined && row.minimumUsd !== null) {
+		warnings.push('Liddie sent minimumUsd in an unexpected shape, so it is null.');
+	}
+	if (warnings.length > 0) out.warning = warnings.join(' ');
 	return out;
 };
 

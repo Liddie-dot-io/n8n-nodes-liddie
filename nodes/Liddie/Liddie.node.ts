@@ -135,9 +135,10 @@ export class Liddie implements INodeType {
 				if (this.continueOnFail()) {
 					// The description carries what to check and the Idempotency-Key to reuse when
 					// the outcome of a payment or refund is unknown. The API error details (code,
-					// HTTP status, Retry-After and the refusal's documented figures) let a
-					// workflow branch without parsing the message.
-					const json: IDataObject = { ...readApiError(wrapped), error: wrapped.message };
+					// HTTP status, Retry-After) let a workflow branch without parsing the message;
+					// the refusal's documented figures are nested under errorDetails, so a figure
+					// such as `status` or `currency` never reads as a field of a payment.
+					const json: IDataObject = { error: wrapped.message, ...readApiError(wrapped) };
 					if (typeof wrapped.description === 'string') json.description = wrapped.description;
 					returnData.push({ json, pairedItem: { item: i } });
 					continue;

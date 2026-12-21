@@ -78,7 +78,7 @@ export const currencyFields: INodeProperties[] = [
 	},
 	{
 		displayName:
-			'Minimums move with network costs and prices: read them right before you create a payment instead of storing them',
+			'Minimums move with network costs and prices: read them right before you create a payment instead of storing them.',
 		name: 'minimumOrderNotice',
 		type: 'notice',
 		default: '',

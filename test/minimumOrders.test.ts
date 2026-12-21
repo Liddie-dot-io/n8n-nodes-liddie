@@ -86,14 +86,14 @@ describe('Currency > Get Minimum Order Amounts', () => {
 				currency: 'BTC',
 				minimumAmount: '22.98',
 				minimumCurrency: 'EUR',
-				minimumUsd: '25',
+				minimumUsd: '25.00',
 				minAmountCryptoStr: '0.00054908',
 			},
 			{
 				currency: 'DOGE',
-				minimumAmount: '4.6',
+				minimumAmount: '4.60',
 				minimumCurrency: 'EUR',
-				minimumUsd: '5',
+				minimumUsd: '5.00',
 				minAmountCryptoStr: null,
 			},
 		]);
@@ -175,9 +175,49 @@ describe('Currency > Get Minimum Order Amounts', () => {
 			expect(row.minimumCurrency).toBeNull();
 			expect(row.warning).toMatch(/did not return the enforced minimum/);
 		}
-		expect(rows[0].minimumUsd).toBe('5');
+		expect(rows[0].minimumUsd).toBe('5.00');
 		expect(rows[1].minimumUsd).toBeNull();
+		expect(rows[1].warning).toMatch(/minimumUsd in an unexpected shape/);
 		expect(rows[2].minAmountCryptoStr).toBeNull();
+	});
+
+	it('should format fiat minimums as fixed two-decimal strings without float arithmetic', async () => {
+		const { rows } = await run(params({ fiatCurrency: 'EUR' }), [
+			{
+				statusCode: 200,
+				body: {
+					ok: true,
+					data: [
+						{ currency: 'BTC', minimumAmount: 23, minimumCurrency: 'EUR', minimumUsd: 9.2 },
+						{ currency: 'ETH', minimumAmount: '0.1', minimumCurrency: 'EUR', minimumUsd: '4.60' },
+					],
+				},
+			},
+		]);
+		expect(rows[0]).toMatchObject({ minimumAmount: '23.00', minimumUsd: '9.20' });
+		expect(rows[1]).toMatchObject({ minimumAmount: '0.10', minimumUsd: '4.60' });
+		for (const row of rows) expect(row).not.toHaveProperty('warning');
+	});
+
+	it('should null a fiat minimum with more than two decimals and warn, never round it', async () => {
+		const { rows } = await run(params({ fiatCurrency: 'USD' }), [
+			{
+				statusCode: 200,
+				body: {
+					ok: true,
+					data: [
+						{ currency: 'BTC', minimumAmount: 22.985, minimumCurrency: 'USD', minimumUsd: 25 },
+						{ currency: 'ETH', minimumAmount: 10, minimumCurrency: 'USD', minimumUsd: '9.999' },
+					],
+				},
+			},
+		]);
+		expect(rows[0].minimumAmount).toBeNull();
+		expect(rows[0].minimumCurrency).toBeNull();
+		expect(rows[0].warning).toMatch(/did not return the enforced minimum/);
+		expect(rows[1].minimumAmount).toBe('10.00');
+		expect(rows[1].minimumUsd).toBeNull();
+		expect(rows[1].warning).toBe('Liddie sent minimumUsd in an unexpected shape, so it is null.');
 	});
 
 	it('should warn when the minimum is in another fiat than requested', async () => {
@@ -187,7 +227,7 @@ describe('Currency > Get Minimum Order Amounts', () => {
 				body: { ok: true, data: [{ currency: 'LTC', minimumAmount: 5, minimumCurrency: 'USD' }] },
 			},
 		]);
-		expect(rows[0]).toMatchObject({ minimumAmount: '5', minimumCurrency: 'USD' });
+		expect(rows[0]).toMatchObject({ minimumAmount: '5.00', minimumCurrency: 'USD' });
 		expect(rows[0].warning).toBe('Liddie gave this minimum in USD, not the requested EUR.');
 	});
 

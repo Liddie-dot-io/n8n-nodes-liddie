@@ -1,6 +1,6 @@
 import type { IDataObject } from 'n8n-workflow';
 
-import { hasOwn, isPlainObject, plainDecimal } from './util';
+import { fiatDecimal, hasOwn, isPlainObject, plainDecimal } from './util';
 
 /**
  * Safe, structured details of a Liddie API refusal: the error code, the HTTP status, the
@@ -66,6 +66,9 @@ const decimal: FieldReader = (value) => {
 	return typeof value === 'string' && DECIMAL_RE.test(value) ? value : undefined;
 };
 
+/** A fiat money figure, as a fixed two-decimal string ("23.00"); more decimals are malformed. */
+const fiat: FieldReader = (value) => fiatDecimal(value) ?? undefined;
+
 const count: FieldReader = (value) =>
 	typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
@@ -85,9 +88,9 @@ const oneOf =
  */
 const ERROR_FIELDS: Readonly<Record<string, FieldReader>> = {
 	// AMOUNT_BELOW_MINIMUM
-	minimumAmount: decimal,
+	minimumAmount: fiat,
 	minimumCurrency: oneOf('USD', 'EUR'),
-	minimumUsd: decimal,
+	minimumUsd: fiat,
 	// AMOUNT_BELOW_FEE (payment: amount, feeAmount; refund: networkFee), CURRENCY_NOT_ENABLED,
 	// DISPLAY_CURRENCY_CHANGED, INSUFFICIENT_FUNDS (required, available)
 	currency: matching(TICKER_RE),
@@ -110,14 +113,33 @@ const ERROR_FIELDS: Readonly<Record<string, FieldReader>> = {
 /** Names of the figures a refusal may carry, for documentation and tests. */
 export const ERROR_FIELD_NAMES: readonly string[] = Object.keys(ERROR_FIELDS);
 
-/** The documented figures of an `error` object; anything else is dropped. */
-export const safeErrorFields = (error: unknown): IDataObject => {
+const MIN_KEY_MATERIAL_LENGTH = 8;
+
+/**
+ * True when text holds the credential's key, with or without its lid_test_/lid_live_
+ * prefix, in any letter case (a host name is case-insensitive and may be lower-cased).
+ */
+export const containsKeyMaterial = (text: string, secret: string): boolean => {
+	const lower = text.toLowerCase();
+	const material = secret.replace(/^lid_(?:live|test)_/i, '');
+	return [secret, material].some(
+		(part) => part.length >= MIN_KEY_MATERIAL_LENGTH && lower.includes(part.toLowerCase()),
+	);
+};
+
+/**
+ * The documented figures of an `error` object; anything else is dropped, and so is any
+ * figure that holds the credential's key material.
+ */
+export const safeErrorFields = (error: unknown, secret = ''): IDataObject => {
 	const out: IDataObject = {};
 	if (!isPlainObject(error)) return out;
 	for (const [name, read] of Object.entries(ERROR_FIELDS)) {
 		if (!hasOwn(error, name)) continue;
 		const value = read(error[name]);
-		if (value !== undefined) out[name] = value;
+		if (value === undefined) continue;
+		if (typeof value === 'string' && containsKeyMaterial(value, secret)) continue;
+		out[name] = value;
 	}
 	return out;
 };
@@ -132,12 +154,19 @@ export interface ApiErrorFields {
 
 const CONTEXT_KEY = 'liddieApiError';
 
-/** Flatten the details into one JSON object: code, httpCode, retryAfterSeconds, figures. */
+/**
+ * The details as one JSON object: code, httpCode and retryAfterSeconds at the top, the
+ * refusal's figures nested under errorDetails. Nesting keeps figures such as `status` or
+ * `currency` from reading as the fields of a payment in a Continue On Fail item.
+ */
 export const apiErrorJson = (fields: ApiErrorFields): IDataObject => {
-	const json: IDataObject = { ...(fields.figures ?? {}) };
+	const json: IDataObject = {};
 	if (fields.code !== undefined) json.code = fields.code;
 	if (fields.httpCode !== undefined) json.httpCode = fields.httpCode;
 	if (fields.retryAfterSeconds !== undefined) json.retryAfterSeconds = fields.retryAfterSeconds;
+	if (fields.figures !== undefined && Object.keys(fields.figures).length > 0) {
+		json.errorDetails = { ...fields.figures };
+	}
 	return json;
 };
 

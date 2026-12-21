@@ -40,3 +40,21 @@ export const plainDecimal = (value: unknown): string | null => {
 	if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
 	return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
 };
+
+const FIAT_RE = /^(\d{1,30})(?:\.(\d{1,2}))?$/;
+
+/**
+ * A fiat amount from the API (a JSON number or a decimal string) as a fixed two-decimal
+ * string: 23 becomes "23.00", 9.2 becomes "9.20". Only text is handled, never float
+ * arithmetic: the number is read through its shortest round-trip form. Null for anything
+ * that is not a finite, non-negative amount with at most two decimals (a fiat figure with
+ * more is malformed, not rounded).
+ */
+export const fiatDecimal = (value: unknown): string | null => {
+	const text = typeof value === 'number' ? plainDecimal(value) : value;
+	if (typeof text !== 'string') return null;
+	const match = FIAT_RE.exec(text);
+	if (!match) return null;
+	const [, whole, cents = ''] = match;
+	return `${whole}.${cents.padEnd(2, '0')}`;
+};

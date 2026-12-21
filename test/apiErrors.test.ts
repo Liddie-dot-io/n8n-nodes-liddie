@@ -78,13 +78,15 @@ describe('refusal figures', () => {
 		expect(json).toEqual({
 			error: 'Minimum amount for USDT (TRC-20) is 10.00 USD [AMOUNT_BELOW_MINIMUM]',
 			description:
-				'The minimum for this coin is 10 USD: use at least that amount, or another coin. Currency > Get Minimum Order Amounts lists the minimum of every coin.',
+				'The minimum for this coin is 10.00 USD: use at least that amount, or another coin. Currency > Get Minimum Order Amounts lists the minimum of every coin.',
 			code: 'AMOUNT_BELOW_MINIMUM',
 			httpCode: '400',
-			currency: 'USDT_TRC20',
-			minimumAmount: '10',
-			minimumCurrency: 'USD',
-			minimumUsd: '10',
+			errorDetails: {
+				currency: 'USDT_TRC20',
+				minimumAmount: '10.00',
+				minimumCurrency: 'USD',
+				minimumUsd: '10.00',
+			},
 		});
 	});
 
@@ -93,17 +95,16 @@ describe('refusal figures', () => {
 		expect(error).toBeInstanceOf(NodeApiError);
 		expect(error.errorResponse).toMatchObject({
 			code: 'AMOUNT_BELOW_MINIMUM',
-			minimumAmount: '10',
-			minimumCurrency: 'USD',
+			errorDetails: { minimumAmount: '10.00', minimumCurrency: 'USD' },
 		});
+		expect(error.errorResponse).not.toHaveProperty('minimumAmount');
 		expect(error.context.liddieApiError).toMatchObject({ code: 'AMOUNT_BELOW_MINIMUM' });
 	});
 
 	it('should give a tailored hint with the figures for AMOUNT_BELOW_FEE', async () => {
 		const [json] = await run(createParams(), [refusal(400, BELOW_FEE)]);
 		expect(json.code).toBe('AMOUNT_BELOW_FEE');
-		expect(json.amount).toBe('1.05');
-		expect(json.feeAmount).toBe('1.2');
+		expect(json.errorDetails).toEqual({ currency: 'USDT_TRC20', amount: '1.05', feeAmount: '1.2' });
 		expect(json.description).toMatch(
 			/^The fee \(1\.2 USDT_TRC20, commission and network cost\) meets or exceeds the payment amount \(1\.05 USDT_TRC20\), so the payment would net nothing\. Use a larger amount/,
 		);
@@ -113,7 +114,7 @@ describe('refusal figures', () => {
 		const [json] = await run(createParams(), [
 			refusal(400, { code: 'AMOUNT_BELOW_FEE', message: 'Amount too low', amount: '1e3' }),
 		]);
-		expect(json.amount).toBeUndefined();
+		expect(json).not.toHaveProperty('errorDetails');
 		expect(json.description).toMatch(
 			/^The fee \(commission and network cost\) meets or exceeds the payment amount, so/,
 		);
@@ -128,7 +129,7 @@ describe('refusal figures', () => {
 				networkFee: '0.002',
 			}),
 		]);
-		expect(json.networkFee).toBe('0.002');
+		expect(json.errorDetails).toEqual({ currency: 'LTC', networkFee: '0.002' });
 		expect(json.description).toMatch(/^The network fee \(0\.002 LTC\) meets or exceeds the refund/);
 	});
 
@@ -151,6 +152,7 @@ describe('refusal figures', () => {
 			'polluted',
 		]) {
 			expect(json).not.toHaveProperty(key);
+			expect(json.errorDetails).not.toHaveProperty(key);
 		}
 		expect(JSON.stringify(json)).not.toMatch(/SomeProvider|internal\.ts/);
 	});
@@ -181,7 +183,11 @@ describe('refusal figures', () => {
 			field: 'ipnCallbackUrl',
 			host: 'hooks.example.com',
 		});
-		expect(safeErrorFields({ minimumAmount: 1e-7 })).toEqual({ minimumAmount: '0.0000001' });
+		expect(safeErrorFields({ minimumAmount: 23, minimumUsd: 9.2 })).toEqual({
+			minimumAmount: '23.00',
+			minimumUsd: '9.20',
+		});
+		expect(safeErrorFields({ amount: 1e-7 })).toEqual({ amount: '0.0000001' });
 		expect(ERROR_FIELD_NAMES).not.toContain('code');
 		expect(ERROR_FIELD_NAMES).not.toContain('message');
 		expect(ERROR_FIELD_NAMES).not.toContain('error');
@@ -197,7 +203,69 @@ describe('refusal figures', () => {
 				pending: 500,
 			}),
 		]);
-		expect(json).toMatchObject({ code: 'PENDING_PAYMENTS_LIMIT', limit: 500, pending: 500 });
+		expect(json).toMatchObject({
+			code: 'PENDING_PAYMENTS_LIMIT',
+			errorDetails: { limit: 500, pending: 500 },
+		});
+	});
+
+	it('should nest a cancel refusal figures so the error item never reads as a payment', async () => {
+		const [json] = await run({ resource: 'payment', operation: 'cancel', paymentId: PAYMENT_ID }, [
+			refusal(409, {
+				code: 'PAYMENT_ALREADY_FUNDED',
+				message: 'Funds have already been received for this payment',
+				status: 'CONFIRMING',
+				amountPaid: '2.5',
+				currency: 'LTC',
+			}),
+		]);
+		expect(Object.keys(json).sort()).toEqual(
+			['code', 'description', 'error', 'errorDetails', 'httpCode'].sort(),
+		);
+		expect(json).not.toHaveProperty('status');
+		expect(json).not.toHaveProperty('currency');
+		expect(json).not.toHaveProperty('amountPaid');
+		expect(json.errorDetails).toEqual({ status: 'CONFIRMING', amountPaid: '2.5', currency: 'LTC' });
+	});
+
+	it('should format fiat minimums as two-decimal strings and drop a malformed one', () => {
+		expect(safeErrorFields({ minimumAmount: 4.6, minimumUsd: '23' })).toEqual({
+			minimumAmount: '4.60',
+			minimumUsd: '23.00',
+		});
+		for (const bad of [10.005, '10.123', 1e-7, -1, Number.NaN, Number.POSITIVE_INFINITY, '1e3']) {
+			expect(safeErrorFields({ minimumAmount: bad, minimumUsd: bad })).toEqual({});
+		}
+	});
+
+	it('should drop any figure holding the credential key material, prefixed or not', () => {
+		const material = SANDBOX_KEY.replace(/^lid_test_/, '');
+		for (const host of [
+			material,
+			material.toLowerCase(),
+			`${material}.example.com`,
+			`x${SANDBOX_KEY.toUpperCase()}`,
+		]) {
+			expect(safeErrorFields({ host }, SANDBOX_KEY)).toEqual({});
+		}
+		expect(safeErrorFields({ status: material.toUpperCase() }, SANDBOX_KEY)).toEqual({});
+		expect(safeErrorFields({ host: 'hooks.example.com' }, SANDBOX_KEY)).toEqual({
+			host: 'hooks.example.com',
+		});
+	});
+
+	it('should never output an echoed key material figure from a refusal', async () => {
+		const material = SANDBOX_KEY.replace(/^lid_test_/, '');
+		const [json] = await run(createParams(), [
+			refusal(400, {
+				code: 'CALLBACK_HOST_NOT_ALLOWED',
+				message: 'Host not allowed',
+				field: 'ipnCallbackUrl',
+				host: material,
+			}),
+		]);
+		expect(json.errorDetails).toEqual({ field: 'ipnCallbackUrl' });
+		expect(JSON.stringify(json)).not.toContain(material);
 	});
 
 	it('should keep the old {"error":"message"} shape working without figures', async () => {
@@ -341,6 +409,17 @@ describe('payment create 5xx: definite refusal versus unknown outcome', () => {
 		]);
 		expect(json.error).toBe('The payment may have been created (Idempotency-Key order-7)');
 	});
+
+	for (const statusCode of [500, 502]) {
+		it(`should keep a ${statusCode} carrying a documented code an unknown outcome`, async () => {
+			const [json] = await run(createParams({ idempotencyKey: 'order-8' }), [
+				refusal(statusCode, { code: 'SWEEP_COST_UNPRICED', message: 'Unpriced' }),
+			]);
+			expect(json.error).toBe('The payment may have been created (Idempotency-Key order-8)');
+			expect(json.error).not.toMatch(/No payment was created/);
+			expect(json).toMatchObject({ code: 'SWEEP_COST_UNPRICED', httpCode: String(statusCode) });
+		});
+	}
 
 	it('should keep a refund 503 an unknown outcome whatever its code', async () => {
 		const error = await runError(refundParams(), [

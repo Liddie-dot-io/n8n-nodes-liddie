@@ -49,7 +49,7 @@ export interface AmbiguousOutcome {
 	/** How to check and how to retry safely, including the Idempotency-Key that was used. */
 	advice: string;
 	/**
-	 * 5xx error codes the API documents as committing nothing (for a payment create:
+	 * 503 error codes the API documents as committing nothing (for a payment create:
 	 * SWEEP_COST_UNPRICED, URL_HOST_LOOKUP_FAILED). Such an answer is a definite refusal and
 	 * is reported as one, not as an unknown outcome.
 	 */
@@ -175,7 +175,7 @@ export const describeApiError = (
 		if (typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code)) {
 			code = redact(error.code, secret) === error.code ? error.code : undefined;
 		}
-		figures = safeErrorFields(error);
+		figures = safeErrorFields(error, secret);
 	} else if (typeof error === 'string' && error !== '') {
 		message = clean(error, secret);
 	}
@@ -300,8 +300,10 @@ export async function liddieApiRequest(
 	};
 	if (outcome !== undefined && (statusCode === 0 || statusCode === 408 || statusCode >= 500)) {
 		const refusal = outcome.notCommitted;
+		// Only a 503 is documented as committing nothing; a 500 or 502 carrying the same code
+		// is not, so it keeps the unknown-outcome advice.
 		const definite =
-			statusCode >= 500 &&
+			statusCode === 503 &&
 			details.code !== undefined &&
 			refusal !== undefined &&
 			refusal.codes.includes(details.code);
@@ -323,9 +325,12 @@ export async function liddieApiRequest(
 	if (details.retryAfterSeconds !== undefined) {
 		errorResponse.retryAfterSeconds = details.retryAfterSeconds;
 	}
+	// The figures are nested as in the Continue On Fail output, never spread beside the code.
+	const errorDetails: JsonObject = {};
 	for (const [name, value] of Object.entries(details.figures)) {
-		if (typeof value === 'string' || typeof value === 'number') errorResponse[name] = value;
+		if (typeof value === 'string' || typeof value === 'number') errorDetails[name] = value;
 	}
+	if (Object.keys(errorDetails).length > 0) errorResponse.errorDetails = errorDetails;
 	throw attachApiError(
 		new NodeApiError(this.getNode(), errorResponse, {
 			message,
