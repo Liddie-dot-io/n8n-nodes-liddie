@@ -22,11 +22,15 @@ export const NODE: INode = {
 	parameters: {},
 };
 
-export type FakeResponse = { statusCode: number; body: unknown } | { throws: unknown };
+export type FakeResponse =
+	| { statusCode: number; body: unknown; headers?: Record<string, unknown> }
+	| { throws: unknown };
 
 export interface Harness {
 	ctx: IExecuteFunctions;
 	requests: IHttpRequestOptions[];
+	/** For each request, whether it went through the credential (the API key) or not. */
+	authenticated: boolean[];
 }
 
 export const credentials = (overrides: IDataObject = {}): ICredentialDataDecryptedObject => ({
@@ -53,6 +57,15 @@ export const executeHarness = (options: {
 	const paramList = Array.isArray(options.params) ? options.params : [options.params];
 	const queue = [...(options.responses ?? [])];
 	const requests: IHttpRequestOptions[] = [];
+	const authenticated: boolean[] = [];
+	const answer = async (request: IHttpRequestOptions, withKey: boolean) => {
+		requests.push(request);
+		authenticated.push(withKey);
+		const next = queue.shift();
+		if (next === undefined) throw new Error('No fake response queued');
+		if ('throws' in next) throw next.throws;
+		return { statusCode: next.statusCode, body: next.body, headers: next.headers ?? {} };
+	};
 	const ctx = {
 		getInputData: () => paramList.map(() => ({ json: {} })),
 		getNodeParameter: (name: string, index: number, fallback?: unknown) => {
@@ -66,16 +79,12 @@ export const executeHarness = (options: {
 		getTimezone: () => options.timezone ?? 'UTC',
 		continueOnFail: () => options.continueOnFail ?? false,
 		helpers: {
-			httpRequestWithAuthentication: async (_name: string, request: IHttpRequestOptions) => {
-				requests.push(request);
-				const next = queue.shift();
-				if (next === undefined) throw new Error('No fake response queued');
-				if ('throws' in next) throw next.throws;
-				return { statusCode: next.statusCode, body: next.body, headers: {} };
-			},
+			httpRequestWithAuthentication: async (_name: string, request: IHttpRequestOptions) =>
+				answer(request, true),
+			httpRequest: async (request: IHttpRequestOptions) => answer(request, false),
 		},
 	};
-	return { ctx: ctx as unknown as IExecuteFunctions, requests };
+	return { ctx: ctx as unknown as IExecuteFunctions, requests, authenticated };
 };
 
 export interface FakeHttpResponse {

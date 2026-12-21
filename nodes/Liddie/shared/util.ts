@@ -23,3 +23,20 @@ export const isAiToolNodeType = (nodeType: unknown): boolean => {
 	const name = nodeType.split('.').pop() ?? '';
 	return name.endsWith('Tool');
 };
+
+/**
+ * Write a JSON number from the API as a plain decimal string ("1e-7" becomes "0.0000001").
+ * The digits are those of the number's shortest round-trip form; nothing is computed.
+ */
+export const plainDecimal = (value: unknown): string | null => {
+	if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+	const text = String(value);
+	const match = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+	if (!match) return text;
+	const [, sign, intPart, fracPart = '', exp] = match;
+	const digits = `${intPart}${fracPart}`;
+	const point = intPart.length + Number(exp);
+	if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
+	if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
+	return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
+};

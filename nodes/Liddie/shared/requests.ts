@@ -15,6 +15,8 @@ export interface LiddieRequest {
 	qs?: Record<string, string | number>;
 	body?: Record<string, unknown>;
 	headers?: Record<string, string>;
+	/** A public route: sent without the API key, to the credential environment's origin. */
+	public?: boolean;
 }
 
 export class LiddieInputError extends Error {
@@ -447,3 +449,24 @@ export const buildGetBalances = (): LiddieRequest => ({
 	method: 'GET',
 	path: '/api/v1/ledger/balances',
 });
+
+export type MinimumOrderFiat = 'USD' | 'EUR';
+
+/**
+ * GET /api/v1/min-orders (every coin) or /api/v1/min-orders/:currency (one coin). The route
+ * is public. The fee preview parameter (feeBps) is never sent: it changes only indicative
+ * figures, never the enforced minimum.
+ */
+export const buildGetMinimumOrders = (fiat: unknown, currency?: unknown): LiddieRequest => {
+	const fiatText = typeof fiat === 'string' ? fiat.trim().toUpperCase() : '';
+	if (fiatText !== 'USD' && fiatText !== 'EUR') {
+		throw new LiddieInputError('Fiat currency must be USD or EUR');
+	}
+	const ticker = optionalTicker(currency, 'Currency');
+	return {
+		method: 'GET',
+		path: ticker === undefined ? '/api/v1/min-orders' : `/api/v1/min-orders/${ticker}`,
+		qs: { fiat: fiatText },
+		public: true,
+	};
+};

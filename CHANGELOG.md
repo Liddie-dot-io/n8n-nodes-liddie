@@ -4,6 +4,34 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses
 [semantic versioning](https://semver.org/).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Currency > Get Minimum Order Amounts: the enforced minimum payment amount per coin, or
+  for one coin, in USD or EUR (`GET /api/v1/min-orders`, public, sent without the API key
+  to the credential's environment). Output: `currency`, `minimumAmount`, `minimumCurrency`,
+  `minimumUsd`, `minAmountCryptoStr`. The fee preview (`feeBps`) is neither sent nor
+  returned. A figure missing from the answer (an older server) is `null` with a `warning`,
+  never derived from another field.
+- Errors carry the API error `code`, the `httpCode` and the refusal's documented figures
+  (`minimumAmount`, `minimumCurrency`, `minimumUsd`, `currency`, `amount`, `feeAmount`,
+  `networkFee`, `required`, `available`, `limit`, `pending`, `status`, `amountPaid`,
+  `field`, `host`), both on the n8n error and in the Continue On Fail output. Only these
+  fields, each checked for its shape, are passed on; any other key is dropped.
+- `Retry-After` on a `429` or `5xx` (seconds or an HTTP date, at most one day) is shown as
+  "Retry after N s." in the description and output as `retryAfterSeconds`.
+- Payment > Create: a hint for `AMOUNT_BELOW_FEE` with the fee and amount, and the
+  `AMOUNT_BELOW_MINIMUM` hint now names the minimum. Refund > Create: a hint for
+  `AMOUNT_BELOW_FEE` with the network fee.
+
+### Changed
+
+- Payment > Create: a `503 SWEEP_COST_UNPRICED` or `503 URL_HOST_LOOKUP_FAILED` now says
+  "No payment was created" with the retry delay, instead of "The payment may have been
+  created": the API documents both as creating nothing. Every other `5xx` keeps the
+  unknown-outcome advice.
+
 ## [0.1.2] - 2026-12-17
 
 ### Changed

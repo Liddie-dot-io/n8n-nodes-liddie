@@ -69,7 +69,22 @@ The key is only ever sent to the Liddie origin of the selected environment: requ
 
 Amounts are validated before any request: up to 12 integer digits, 8 decimals and 15 significant digits, with no sign, exponent or separators, so the amount sent is exactly the amount entered. Order, customer and search references given as numbers by an expression are sent as their decimal text.
 
-Each coin has a minimum payment amount. When a create is refused, the node shows the API's message and code when the answer has them (for example `AMOUNT_BELOW_MINIMUM`). When it has no code, the node adds a hint that the amount may be below the coin's minimum, among the other common causes.
+Each coin has a minimum payment amount: read it first with **Currency > Get Minimum Order Amounts**. When a create is refused, the node shows the API's message and code when the answer has them, with a hint for `AMOUNT_BELOW_MINIMUM` (the minimum, in your fiat) and `AMOUNT_BELOW_FEE` (the fee meets or exceeds the crypto amount, so the payment would net nothing: use a larger amount). When it has no code, the node adds a hint that the amount may be below the coin's minimum, among the other common causes.
+
+### Errors and Continue On Fail
+
+A refusal from Liddie becomes an n8n error with the API's message and code (`Minimum amount for USDT (TRC-20) is 10.00 USD [AMOUNT_BELOW_MINIMUM]`). With **Settings > On Error > Continue** the item is output instead, so a workflow can branch on it:
+
+| Field | Content |
+|---|---|
+| `error` | The message. |
+| `description` | What to do, including "Retry after N s." when Liddie sent a `Retry-After` header. |
+| `code` | The API error code, such as `AMOUNT_BELOW_MINIMUM`, `AMOUNT_BELOW_FEE`, `PENDING_PAYMENTS_LIMIT` or `SWEEP_COST_UNPRICED`. Branch on it, never on the message. |
+| `httpCode` | The HTTP status, as text (`"400"`). |
+| `retryAfterSeconds` | On a `429` or `5xx` with a valid `Retry-After` header (seconds or an HTTP date, at most one day): the seconds to wait. |
+| Figures | The documented figures of the refusal, when present: `minimumAmount`, `minimumCurrency`, `minimumUsd` (`AMOUNT_BELOW_MINIMUM`); `currency`, `amount`, `feeAmount` (`AMOUNT_BELOW_FEE`); `limit`, `pending` (`PENDING_PAYMENTS_LIMIT`); `status`, `amountPaid` (cancel and refund refusals); `networkFee`, `required`, `available` (refund refusals); `field`, `host` (callback URL refusals). Amounts are decimal strings, counts are numbers. |
+
+Only these documented fields are passed on, each checked for its shape; any other key in Liddie's answer is dropped. The same details are on the n8n error (`errorResponse`) when the node stops.
 
 ### Idempotency keys and retries
 
@@ -83,6 +98,8 @@ Every payment and refund is created with an `Idempotency-Key`. Liddie answers a 
 
 **When the outcome is unknown.** If **Payment > Create**, **Refund > Create** or **Payment > Cancel** ends with a timeout, a network error, a `5xx` or an answer of the wrong shape, Liddie may have completed it before the answer was lost. The error then says so and includes the Idempotency-Key that was used. Before you retry, check with **Payment > Get Many** (search by the merchant order ID) or **Refund > Get Many**, then retry with that same key in **Idempotency Key**: Liddie returns the existing object instead of creating another.
 
+**When nothing was created.** Two `503` answers to **Payment > Create** are documented as creating nothing: `SWEEP_COST_UNPRICED` (the network fee cannot be priced right now) and `URL_HOST_LOOKUP_FAILED` (a callback host name could not be looked up right now). The error then starts with "No payment was created", gives the `Retry-After` delay, and says that a retry with the same Idempotency-Key is safe (n8n's **Retry On Fail** reuses it). Every other `5xx` on a create stays an unknown outcome.
+
 ### Refund
 
 - **Create**: send part or all of a settled payment back to the payer. The amount is a crypto decimal string in the payment's currency, at most the refundable amount; the network fee is deducted from it. A number is refused, because it may already have lost digits. Map `refundable` from **Refund > Get Refundable Amount**: it is Liddie's own cap, the net amount credited to you minus earlier refunds. `netAmountExact` from **Payment > Get** (Simplify off, or `netAmount` with Simplify on) is the net amount before refunds. Do not use the amount paid: the fee is not refunded, so it is above the cap. The output adds `requestedAmount` and, when Liddie's `amount` differs from it, a `warning`. The idempotency key works as described above; use one key per refund. If Liddie answers `REFUND_FAILED_RETRY_NEW_KEY`, the earlier refund with that key failed without moving funds: retry with a new key.
@@ -93,6 +110,7 @@ Every payment and refund is created with an `Idempotency-Key`. Liddie answers a 
 ### Currency
 
 - **Get Many**: the coins your account can charge in.
+- **Get Minimum Order Amounts**: the smallest payment amount Liddie accepts per coin, in **Fiat Currency** (USD or EUR; use the one you charge in). Leave **Currency** empty for every coin, or pick one. One item per coin: `currency`, `minimumAmount` (the floor **Payment > Create** enforces, as a decimal string in `minimumCurrency`: that exact amount is accepted, one cent less is refused), `minimumCurrency`, `minimumUsd` (the same floor in USD) and `minAmountCryptoStr` (the floor in the coin at the current reference price; indicative, `null` when no price is known). It uses the public `GET /api/v1/min-orders` route of the credential's environment and sends no API key. Minimums move with network costs and prices, so read them right before creating a payment. A figure Liddie did not send, or sent in an unexpected shape, is `null`, never derived from another field; when `minimumAmount` is missing (an older Liddie server) the item has a `warning`. With EUR, a temporary exchange-rate outage answers `SWEEP_COST_UNPRICED` with a `Retry-After` delay; USD keeps working.
 
 ### Balance
 

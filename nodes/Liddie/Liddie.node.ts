@@ -20,7 +20,26 @@ import { refundFields, refundOperations } from './descriptions/RefundDescription
 import { LiddieConfigError } from './shared/environment';
 import { getHandler, normalizeCurrencies } from './shared/operations';
 import { LiddieInputError, buildListCurrencies } from './shared/requests';
+import { readApiError } from './shared/apiError';
 import { liddieApiRequest } from './shared/transport';
+
+/** The coins of the account, for a currency dropdown. */
+const currencyOptions = async (ctx: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> => {
+	const currencies = normalizeCurrencies(await liddieApiRequest.call(ctx, buildListCurrencies()));
+	if (currencies === undefined) {
+		// An empty list would read as "no coins enabled": show the problem instead.
+		throw new NodeOperationError(ctx.getNode(), 'Unexpected currency list from Liddie', {
+			description: 'The response did not have the documented shape, so it was not used.',
+		});
+	}
+	return currencies.map((entry) => ({
+		name:
+			typeof entry.name === 'string'
+				? `${entry.name} (${String(entry.currency)})`
+				: String(entry.currency),
+		value: String(entry.currency),
+	}));
+};
 
 export class Liddie implements INodeType {
 	description: INodeTypeDescription = {
@@ -71,23 +90,12 @@ export class Liddie implements INodeType {
 	methods = {
 		loadOptions: {
 			async getCurrencies(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
-				const currencies = normalizeCurrencies(
-					await liddieApiRequest.call(this, buildListCurrencies()),
-				);
-				if (currencies === undefined) {
-					// An empty list would read as "no coins enabled": show the problem instead.
-					throw new NodeOperationError(this.getNode(), 'Unexpected currency list from Liddie', {
-						description: 'The response did not have the documented shape, so it was not used.',
-					});
-				}
-				const options = currencies.map((entry) => ({
-					name:
-						typeof entry.name === 'string'
-							? `${entry.name} (${String(entry.currency)})`
-							: String(entry.currency),
-					value: String(entry.currency),
-				}));
-				return [{ name: 'Let the Payer Choose', value: '' }, ...options];
+				return [{ name: 'Let the Payer Choose', value: '' }, ...(await currencyOptions(this))];
+			},
+			async getMinimumOrderCurrencies(
+				this: ILoadOptionsFunctions,
+			): Promise<INodePropertyOptions[]> {
+				return [{ name: 'All Currencies', value: '' }, ...(await currencyOptions(this))];
 			},
 		},
 	};
@@ -126,8 +134,10 @@ export class Liddie implements INodeType {
 				}
 				if (this.continueOnFail()) {
 					// The description carries what to check and the Idempotency-Key to reuse when
-					// the outcome of a payment or refund is unknown.
-					const json: IDataObject = { error: wrapped.message };
+					// the outcome of a payment or refund is unknown. The API error details (code,
+					// HTTP status, Retry-After and the refusal's documented figures) let a
+					// workflow branch without parsing the message.
+					const json: IDataObject = { ...readApiError(wrapped), error: wrapped.message };
 					if (typeof wrapped.description === 'string') json.description = wrapped.description;
 					returnData.push({ json, pairedItem: { item: i } });
 					continue;

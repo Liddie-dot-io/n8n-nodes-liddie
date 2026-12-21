@@ -4,10 +4,18 @@ import type {
 	IHttpRequestOptions,
 	ILoadOptionsFunctions,
 	IWebhookFunctions,
+	IDataObject,
 	JsonObject,
 } from 'n8n-workflow';
 import { NodeApiError, NodeOperationError } from 'n8n-workflow';
 
+import {
+	attachApiError,
+	retryAfterFromHeaders,
+	retryAfterText,
+	safeErrorFields,
+	type ApiErrorFields,
+} from './apiError';
 import { resolveEnvironment, type LiddieEnvironment } from './environment';
 import type { LiddieRequest } from './requests';
 import { isPlainObject } from './util';
@@ -24,6 +32,9 @@ export interface LiddieApiErrorDetails {
 	description?: string;
 	code?: string;
 	httpCode: string;
+	/** The documented figures of the refusal (minimumAmount, feeAmount, limit, status...). */
+	figures: IDataObject;
+	retryAfterSeconds?: number;
 }
 
 /**
@@ -37,6 +48,18 @@ export interface AmbiguousOutcome {
 	summary: string;
 	/** How to check and how to retry safely, including the Idempotency-Key that was used. */
 	advice: string;
+	/**
+	 * 5xx error codes the API documents as committing nothing (for a payment create:
+	 * SWEEP_COST_UNPRICED, URL_HOST_LOOKUP_FAILED). Such an answer is a definite refusal and
+	 * is reported as one, not as an unknown outcome.
+	 */
+	notCommitted?: {
+		codes: readonly string[];
+		/** Start of the error message, e.g. "No payment was created". */
+		summary: string;
+		/** How to retry, e.g. that the same Idempotency-Key is safe. */
+		advice: string;
+	};
 }
 
 const MAX_MESSAGE_LENGTH = 300;
@@ -79,6 +102,56 @@ const HINTS: Record<number, string> = {
 	429: 'Liddie rate limit reached. Retry later or lower the request rate.',
 };
 
+const PAYMENT_REFUND_PATH_RE = /^\/api\/v1\/payments\/[0-9a-f]{24}\/refund$/i;
+
+const amountIn = (amount: unknown, currency: unknown): string | undefined =>
+	typeof amount === 'string'
+		? `${amount}${typeof currency === 'string' ? ` ${currency}` : ''}`
+		: undefined;
+
+/** What to do about a refusal the caller can act on, using its own figures when present. */
+const tailoredHint = (
+	status: number,
+	code: string | undefined,
+	figures: IDataObject,
+	request?: Pick<LiddieRequest, 'method' | 'path'>,
+): string | undefined => {
+	const isPaymentCreate = request?.method === 'POST' && request.path === '/api/v1/payments';
+	const isRefundCreate = request?.method === 'POST' && PAYMENT_REFUND_PATH_RE.test(request.path);
+	if (status !== 400) return undefined;
+	if (isPaymentCreate && code === 'AMOUNT_BELOW_MINIMUM') {
+		const minimum = amountIn(figures.minimumAmount, figures.minimumCurrency);
+		const lead =
+			minimum === undefined
+				? 'Use a larger amount or another coin. The message above gives the minimum.'
+				: `The minimum for this coin is ${minimum}: use at least that amount, or another coin.`;
+		return `${lead} Currency > Get Minimum Order Amounts lists the minimum of every coin.`;
+	}
+	if (isPaymentCreate && code === 'AMOUNT_BELOW_FEE') {
+		const fee = amountIn(figures.feeAmount, figures.currency);
+		const amount = amountIn(figures.amount, figures.currency);
+		const facts =
+			fee !== undefined && amount !== undefined
+				? `The fee (${fee}, commission and network cost) meets or exceeds the payment amount (${amount})`
+				: 'The fee (commission and network cost) meets or exceeds the payment amount';
+		return `${facts}, so the payment would net nothing. Use a larger amount or a coin with a lower network cost. A fee above the default, a network-fee spike or a merchant-pays-fee order can trip this even at the published minimum.`;
+	}
+	if (isPaymentCreate && code === undefined) {
+		return 'Common causes: the amount is below the minimum for the selected currency (use a larger amount or another coin), the currency is not enabled for your account, or a callback URL is not allowed.';
+	}
+	if (
+		request?.path.startsWith('/api/v1/min-orders/') === true &&
+		(code === 'INVALID_CURRENCY' || code === 'CURRENCY_NOT_AVAILABLE')
+	) {
+		return 'Liddie does not offer this coin. Leave Currency empty to get the minimum of every coin.';
+	}
+	if (isRefundCreate && code === 'AMOUNT_BELOW_FEE') {
+		const fee = amountIn(figures.networkFee, figures.currency);
+		return `The network fee${fee === undefined ? '' : ` (${fee})`} meets or exceeds the refund amount, so nothing would arrive. Refund a larger amount. No refund was made.`;
+	}
+	return undefined;
+};
+
 /**
  * Map an API error answer to a safe message. The API uses two shapes:
  * {"error":"message"} and {"ok":false,"error":{"code","message"}}.
@@ -88,11 +161,13 @@ export const describeApiError = (
 	body: unknown,
 	request?: Pick<LiddieRequest, 'method' | 'path'>,
 	secret = '',
+	retryAfterSeconds?: number,
 ): LiddieApiErrorDetails => {
 	const httpCode = String(status);
 	const error = isPlainObject(body) ? body.error : undefined;
 	let message = `Liddie API answered HTTP ${status}`;
 	let code: string | undefined;
+	let figures: IDataObject = {};
 	if (isPlainObject(error)) {
 		if (typeof error.message === 'string' && error.message !== '') {
 			message = clean(error.message, secret);
@@ -100,19 +175,23 @@ export const describeApiError = (
 		if (typeof error.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(error.code)) {
 			code = redact(error.code, secret) === error.code ? error.code : undefined;
 		}
+		figures = safeErrorFields(error);
 	} else if (typeof error === 'string' && error !== '') {
 		message = clean(error, secret);
 	}
-	let description = HINTS[status];
-	const isPaymentCreate = request?.method === 'POST' && request.path === '/api/v1/payments';
-	if (status === 400 && isPaymentCreate && code === 'AMOUNT_BELOW_MINIMUM') {
-		description = 'Use a larger amount or another coin. The message above gives the minimum.';
-	} else if (status === 400 && isPaymentCreate && code === undefined) {
-		description =
-			'Common causes: the amount is below the minimum for the selected currency (use a larger amount or another coin), the currency is not enabled for your account, or a callback URL is not allowed.';
+	let description = tailoredHint(status, code, figures, request) ?? HINTS[status];
+	const wait = retryAfterText(retryAfterSeconds);
+	if (status >= 500) {
+		const isMinimums = request?.path.startsWith('/api/v1/min-orders') === true;
+		const lead =
+			isMinimums && code === 'SWEEP_COST_UNPRICED'
+				? 'The EUR exchange rate is unavailable right now; USD minimums are still served.'
+				: 'Liddie could not complete the request right now.';
+		description = `${lead} ${wait === '' ? 'Retry later.' : wait}`;
+	} else if (wait !== '') {
+		description = description === undefined ? wait : `${description} ${wait}`;
 	}
-	if (status >= 500) description = 'Liddie could not complete the request. Retry later.';
-	return { message, description, code, httpCode };
+	return { message, description, code, httpCode, figures, retryAfterSeconds };
 };
 
 /** Read the credential, check it, and return the environment it points at. */
@@ -174,11 +253,12 @@ export async function liddieApiRequest(
 
 	let response: unknown;
 	try {
-		response = await this.helpers.httpRequestWithAuthentication.call(
-			this,
-			CREDENTIAL_NAME,
-			options,
-		);
+		// A public route (minimum order amounts) gets no API key: only the environment's origin
+		// is taken from the credential.
+		response =
+			request.public === true
+				? await this.helpers.httpRequest(options)
+				: await this.helpers.httpRequestWithAuthentication.call(this, CREDENTIAL_NAME, options);
 	} catch (error) {
 		// Only the error name and code, each checked against an identifier pattern and the
 		// key: transport messages can echo request details, headers included.
@@ -202,26 +282,57 @@ export async function liddieApiRequest(
 	const body = isPlainObject(response) ? response.body : undefined;
 	if (statusCode >= 200 && statusCode < 300) return body;
 
-	const details =
+	const retryAfterSeconds =
+		statusCode === 429 || statusCode >= 500
+			? retryAfterFromHeaders(isPlainObject(response) ? response.headers : undefined)
+			: undefined;
+	const details: LiddieApiErrorDetails =
 		statusCode === 0
-			? {
-					message: 'Unexpected response from Liddie',
-					httpCode: '502',
-					description: undefined,
-					code: undefined,
-				}
-			: describeApiError(statusCode, body, request, apiKey);
-	const message =
+			? { message: 'Unexpected response from Liddie', httpCode: '502', figures: {} }
+			: describeApiError(statusCode, body, request, apiKey, retryAfterSeconds);
+	let message =
 		details.code === undefined ? details.message : `${details.message} [${details.code}]`;
+	const fields: ApiErrorFields = {
+		code: details.code,
+		httpCode: details.httpCode,
+		retryAfterSeconds: details.retryAfterSeconds,
+		figures: details.figures,
+	};
 	if (outcome !== undefined && (statusCode === 0 || statusCode === 408 || statusCode >= 500)) {
-		throw ambiguousOutcomeError(this, outcome, `Liddie answered: ${message}`, itemIndex);
+		const refusal = outcome.notCommitted;
+		const definite =
+			statusCode >= 500 &&
+			details.code !== undefined &&
+			refusal !== undefined &&
+			refusal.codes.includes(details.code);
+		if (!definite || refusal === undefined) {
+			const wait = retryAfterText(details.retryAfterSeconds);
+			const error = ambiguousOutcomeError(this, outcome, `Liddie answered: ${message}`, itemIndex);
+			if (wait !== '') error.description = `${error.description ?? ''} ${wait}`.trim();
+			throw attachApiError(error, fields);
+		}
+		message = `${refusal.summary}: ${message}`;
+		details.description = [
+			'Liddie refused the request before creating anything, for a temporary reason.',
+			retryAfterText(details.retryAfterSeconds) || 'Retry later.',
+			refusal.advice,
+		].join(' ');
 	}
 	const errorResponse: JsonObject = { message: details.message, httpCode: details.httpCode };
 	if (details.code !== undefined) errorResponse.code = details.code;
-	throw new NodeApiError(this.getNode(), errorResponse, {
-		message,
-		description: details.description,
-		httpCode: details.httpCode,
-		itemIndex,
-	});
+	if (details.retryAfterSeconds !== undefined) {
+		errorResponse.retryAfterSeconds = details.retryAfterSeconds;
+	}
+	for (const [name, value] of Object.entries(details.figures)) {
+		if (typeof value === 'string' || typeof value === 'number') errorResponse[name] = value;
+	}
+	throw attachApiError(
+		new NodeApiError(this.getNode(), errorResponse, {
+			message,
+			description: details.description,
+			httpCode: details.httpCode,
+			itemIndex,
+		}),
+		fields,
+	);
 }

@@ -16,6 +16,7 @@ import {
 	buildCreatePayment,
 	buildCreateRefund,
 	buildGetBalances,
+	buildGetMinimumOrders,
 	buildGetPayment,
 	buildGetRefund,
 	buildListCurrencies,
@@ -34,7 +35,9 @@ import {
 	liddieApiRequest,
 	type AmbiguousOutcome,
 } from './transport';
-import { errorMessage, hasOwn, isAiToolNodeType, isPlainObject } from './util';
+import { errorMessage, hasOwn, isAiToolNodeType, isPlainObject, plainDecimal } from './util';
+
+export { plainDecimal } from './util';
 
 /**
  * A 2xx answer whose shape is not what the API documents is an error, never silent data.
@@ -147,23 +150,6 @@ const assertAllowedForAgent = (ctx: IExecuteFunctions, itemIndex: number, what: 
 	});
 };
 
-/**
- * Write a JSON number from the API as a plain decimal string ("1e-7" becomes "0.0000001").
- * The digits are those of the number's shortest round-trip form; nothing is computed.
- */
-export const plainDecimal = (value: unknown): string | null => {
-	if (typeof value !== 'number' || !Number.isFinite(value)) return null;
-	const text = String(value);
-	const match = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
-	if (!match) return text;
-	const [, sign, intPart, fracPart = '', exp] = match;
-	const digits = `${intPart}${fracPart}`;
-	const point = intPart.length + Number(exp);
-	if (point <= 0) return `${sign}0.${'0'.repeat(-point)}${digits}`;
-	if (point >= digits.length) return `${sign}${digits}${'0'.repeat(point - digits.length)}`;
-	return `${sign}${digits.slice(0, point)}.${digits.slice(point)}`;
-};
-
 const exactOr = (exact: unknown, number: unknown): string | null =>
 	typeof exact === 'string' ? exact : plainDecimal(number);
 
@@ -263,6 +249,16 @@ const replayError = (
 		},
 	);
 
+/**
+ * 5xx refusals of POST /api/v1/payments that the API documents as creating nothing: the
+ * network fee cannot be priced right now, or a callback host lookup failed. Both send
+ * Retry-After. Any other 5xx stays an unknown outcome.
+ */
+export const PAYMENT_CREATE_NOT_COMMITTED_CODES: readonly string[] = [
+	'SWEEP_COST_UNPRICED',
+	'URL_HOST_LOOKUP_FAILED',
+];
+
 async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
 	const fields = collection(ctx, 'additionalFields', i);
 	const { key, explicit } = idempotencyKeyFor(ctx, fields, 'payment.create', i);
@@ -279,6 +275,11 @@ async function createPayment(ctx: IExecuteFunctions, i: number): Promise<IDataOb
 	const outcome: AmbiguousOutcome = {
 		summary: `The payment may have been created (Idempotency-Key ${key})`,
 		advice: `Liddie may have created the payment before the answer was lost. Before you retry, look for it with Payment > Get Many${lookup}. To retry safely, set Additional Fields > Idempotency Key to ${key}: Liddie then returns the existing payment instead of creating a second one. Re-running the execution without that key uses a new key.`,
+		notCommitted: {
+			codes: PAYMENT_CREATE_NOT_COMMITTED_CODES,
+			summary: 'No payment was created',
+			advice: `A retry with the same Idempotency-Key (${key}) is safe; n8n Retry On Fail reuses it.`,
+		},
 	};
 	const body = await call(ctx, request, i, outcome);
 	if (!isPlainObject(body) || typeof body.paymentId !== 'string') {
@@ -587,6 +588,71 @@ async function listBalances(ctx: IExecuteFunctions, i: number): Promise<IDataObj
 	return takeLimit(ctx, body.balances.filter(isPlainObject), i);
 }
 
+const MINIMUM_DECIMAL_RE = /^\d{1,30}(\.\d{1,30})?$/;
+
+/** A fiat minimum from the API (a JSON number, or a decimal string) as a plain decimal. */
+const minimumDecimal = (value: unknown): string | null => {
+	const text = typeof value === 'number' ? (value > 0 ? plainDecimal(value) : null) : value;
+	return typeof text === 'string' && MINIMUM_DECIMAL_RE.test(text) && /[1-9]/.test(text)
+		? text
+		: null;
+};
+
+/**
+ * One minimum-order row, with only the figures the API sent in a checked shape. A figure
+ * that is missing or malformed is null, never derived from another field: an older server
+ * sends only an indicative USD figure (minAmountUsd), which is not the enforced minimum in
+ * the requested fiat. The fee basis (feeBps) and the float crypto figure are left out.
+ */
+export const simplifyMinimumOrder = (row: IDataObject, fiat: string): IDataObject => {
+	const minimumAmount = minimumDecimal(row.minimumAmount);
+	const minimumCurrency =
+		row.minimumCurrency === 'USD' || row.minimumCurrency === 'EUR' ? row.minimumCurrency : null;
+	const cryptoText = row.minAmountCryptoStr;
+	const out: IDataObject = {
+		currency: row.currency,
+		minimumAmount: minimumCurrency === null ? null : minimumAmount,
+		minimumCurrency: minimumAmount === null ? null : minimumCurrency,
+		minimumUsd: minimumDecimal(row.minimumUsd),
+		minAmountCryptoStr:
+			typeof cryptoText === 'string' && MINIMUM_DECIMAL_RE.test(cryptoText) ? cryptoText : null,
+	};
+	if (out.minimumAmount === null) {
+		out.warning =
+			'Liddie did not return the enforced minimum for this coin (minimumAmount and minimumCurrency), so none is given. The server may not support it yet: check the minimum in the Liddie dashboard, or read it from the AMOUNT_BELOW_MINIMUM error of Payment > Create.';
+	} else if (out.minimumCurrency !== fiat) {
+		out.warning = `Liddie gave this minimum in ${String(out.minimumCurrency)}, not the requested ${fiat}.`;
+	}
+	return out;
+};
+
+async function getMinimumOrderAmounts(ctx: IExecuteFunctions, i: number): Promise<IDataObject[]> {
+	const request = buildGetMinimumOrders(
+		ctx.getNodeParameter('fiatCurrency', i, 'USD'),
+		ctx.getNodeParameter('currency', i, ''),
+	);
+	const fiat = String(request.qs?.fiat);
+	const body = await call(ctx, request, i);
+	if (!isPlainObject(body) || body.ok !== true) throw unexpected(ctx, 'minimum order list', i);
+	const single = request.path !== '/api/v1/min-orders';
+	const rows: unknown[] = single ? [body.data] : Array.isArray(body.data) ? body.data : [];
+	if (!single && !Array.isArray(body.data)) throw unexpected(ctx, 'minimum order list', i);
+	const requested = single ? request.path.split('/').pop() : undefined;
+	const out: IDataObject[] = [];
+	for (const row of rows) {
+		if (
+			!isPlainObject(row) ||
+			typeof row.currency !== 'string' ||
+			!/^[A-Za-z0-9_]{2,20}$/.test(row.currency) ||
+			(requested !== undefined && row.currency.toUpperCase() !== requested)
+		) {
+			throw unexpected(ctx, 'minimum order list', i);
+		}
+		out.push(simplifyMinimumOrder(row, fiat));
+	}
+	return out;
+}
+
 type Handler = (ctx: IExecuteFunctions, itemIndex: number) => Promise<IDataObject[]>;
 
 const HANDLERS: Record<string, Record<string, Handler>> = {
@@ -603,7 +669,7 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
 		getAll: listRefunds,
 		getRefundable,
 	},
-	currency: { getAll: listCurrencies },
+	currency: { getAll: listCurrencies, getMinimumOrderAmounts },
 	balance: { getAll: listBalances },
 };
 
